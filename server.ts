@@ -16,22 +16,35 @@ const MAX_AGE = 15 * 60 * 1000;
 const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
 const SUPABASE_KEY = process.env.SUPABASE_ANON_KEY || '';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-const OPENAI_API_KEY = process.env.OPENAI_API_KEY || '';
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
 const ADMIN_PASSWORD = process.env.STICKERSOM_ADMIN_PASSWORD || '';
 const ADMIN_SESSION_SECRET = process.env.STICKERSOM_ADMIN_SESSION_SECRET || ADMIN_PASSWORD;
 const ADMIN_COOKIE = 'stickersom_admin';
 const CATEGORIES = ['engracado','triste','amor','raiva','reacoes','fofo','jogos','filmes_series','musica','animais','troll','adulto','outros'];
 type StickerMeta = { name: string; creatorName: string; info: string; category: string; isAdult: boolean; mediaType: 'image'|'gif'|'video' };
 async function createEmbedding(meta: StickerMeta) {
-  if (!OPENAI_API_KEY) return null;
+  if (!GEMINI_API_KEY) return null;
   const input = [meta.name, meta.category, meta.info, meta.creatorName].filter(Boolean).join('. ').slice(0, 2000);
-  const response = await fetch('https://api.openai.com/v1/embeddings', { method: 'POST', headers: { authorization: 'Bearer ' + OPENAI_API_KEY, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'text-embedding-3-small', input }) });
-  if (!response.ok) throw new Error('Falha ao gerar embedding da figurinha.');
-  const data = await response.json() as { data?: Array<{ embedding?: number[] }> };
-  return data.data?.[0]?.embedding || null;
+  const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent', {
+    method: 'POST',
+    headers: { 'x-goog-api-key': GEMINI_API_KEY, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'models/gemini-embedding-001',
+      content: { parts: [{ text: input }] },
+      taskType: 'RETRIEVAL_DOCUMENT',
+      outputDimensionality: 1536
+    })
+  });
+  if (!response.ok) {
+    const detail = await response.text();
+    console.error('[StickerSom] Gemini embeddings:', response.status, detail.slice(0, 500));
+    throw new Error('Falha ao gerar embedding com Gemini.');
+  }
+  const data = await response.json() as { embedding?: { values?: number[] } };
+  return data.embedding?.values || null;
 }
 async function saveStickerEmbedding(id: string, meta: StickerMeta) {
-  if (!OPENAI_API_KEY) return;
+  if (!GEMINI_API_KEY) return;
   try {
     const embedding = await createEmbedding(meta);
     if (!embedding) return;
@@ -235,9 +248,9 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/reindex-embeddings') {
       if (!isAdmin(req)) return json(res,401,{error:'Acesso restrito ao administrador.'});
-      if (!OPENAI_API_KEY) return json(res,503,{error:'Configure OPENAI_API_KEY nas variáveis do Render para ativar embeddings semânticos.'});
+      if (!GEMINI_API_KEY) return json(res,503,{error:'Configure GEMINI_API_KEY nas variáveis do Render para ativar embeddings semânticos.'});
       const headers=serviceHeaders();
-      const lookup=await fetch(SUPABASE_URL+'/rest/v1/stickers?select=id,name,category,info,creator_name&status=eq.active&embedding=is.null&limit=100',{headers});
+      const lookup=await fetch(SUPABASE_URL+'/rest/v1/stickers?select=id,name,category,info,creator_name&status=eq.active&limit=100',{headers});
       if(!lookup.ok) throw new Error('Não consegui localizar as figurinhas que precisam de índice.');
       const rows=await lookup.json() as Array<{id:string;name:string;category:string;info:string|null;creator_name:string|null}>;
       let indexed=0;
