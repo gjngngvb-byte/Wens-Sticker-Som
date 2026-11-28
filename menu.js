@@ -1,3 +1,19 @@
+const themeButton=document.getElementById('themeToggle');
+const themeOptions=['system','light','dark'];
+function applyTheme(theme){
+ const value=themeOptions.includes(theme)?theme:'system';
+ document.documentElement.dataset.theme=value;
+ const icon=value==='system'?'◐':value==='light'?'☀':'☾';
+ const label=value==='system'?'Sistema':value==='light'?'Claro':'Escuro';
+ if(themeButton){themeButton.textContent=icon;themeButton.title='Tema: '+label;themeButton.setAttribute('aria-label','Tema: '+label);}
+ try{localStorage.setItem('stickersom-theme',value);}catch{}
+}
+let savedTheme='system';try{savedTheme=localStorage.getItem('stickersom-theme')||'system';}catch{}
+applyTheme(savedTheme);
+themeButton?.addEventListener('click',()=>{
+ const current=themeOptions.indexOf(document.documentElement.dataset.theme||'system');
+ applyTheme(themeOptions[(current+1)%themeOptions.length]);
+});
 const drawer=document.getElementById('sideDrawer'),backdrop=document.getElementById('drawerBackdrop');function closeMenu(){drawer.classList.remove('open');drawer.setAttribute('aria-hidden','true');backdrop.hidden=true;}document.getElementById('menuOpen').addEventListener('click',()=>{drawer.classList.add('open');drawer.setAttribute('aria-hidden','false');backdrop.hidden=false;});document.getElementById('menuClose').addEventListener('click',closeMenu);backdrop.addEventListener('click',closeMenu);
 const adminLogin=document.getElementById('adminLogin'),adminLink=document.getElementById('adminRequestsLink'),adminLogout=document.getElementById('adminLogout');
 async function refreshAdmin(){
