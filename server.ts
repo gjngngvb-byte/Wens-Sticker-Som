@@ -317,7 +317,7 @@ async function connect() {
           if (!visual.ok || !audio.ok) throw new Error('Não consegui baixar a mídia.');
           await sendSoundSticker(current, msg.key.remoteJid, { sticker: Buffer.from(await visual.arrayBuffer()), audio: Buffer.from(await audio.arrayBuffer()), durationMs: 10000 });
         }
-        await current.sendMessage(msg.key.remoteJid, { text: '🔊 Sua figurinha sonora chegou! Toque nela para ouvir.' });
+        await current.sendMessage(msg.key.remoteJid, { text: '🔊 Sua figurinha sonora chegou! Toque nela para ouvir.\nhttps://stickersom.onrender.com' });
       } catch (error) {
         console.error('[StickerSom] Falha no envio:', error);
         await current.sendMessage(msg.key.remoteJid, { text: 'Não consegui entregar essa figurinha agora. Tente gerar outra pelo site.' });
