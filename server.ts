@@ -562,7 +562,7 @@ if(!false) waitForConnection();
     }
     if (req.method === 'GET' && ['/app.js','/styles.css','/menu.js','/gallery.js','/og-stickersom.svg'].includes(url.pathname)) {
       const file = await readFile('.' + url.pathname);
-      res.writeHead(200, { 'content-type': url.pathname.endsWith('.js') ? 'text/javascript; charset=utf-8' : url.pathname.endsWith('.svg') ? 'image/svg+xml; charset=utf-8' : 'text/css; charset=utf-8' });
+      res.writeHead(200, { 'content-type': url.pathname.endsWith('.js') ? 'text/javascript; charset=utf-8' : url.pathname.endsWith('.svg') ? 'image/svg+xml; charset=utf-8' : url.pathname.endsWith('.png') ? 'image/png' : 'text/css; charset=utf-8' });
       return res.end(file);
     }
     json(res, 404, { error: 'Não encontrado.' });
