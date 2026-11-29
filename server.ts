@@ -53,7 +53,11 @@ async function uploadAuthSnapshot() {
 async function restoreAuthSnapshot() {
   const response = await fetch(`${SUPABASE_URL}/storage/v1/object/authenticated/${AUTH_BUCKET}/${AUTH_OBJECT}`, { headers: serviceHeaders() });
   if (response.status === 404) return false;
-  if (!response.ok) throw new Error(`Não consegui recuperar a sessão protegida do WhatsApp (${response.status}).`);
+  if (!response.ok) {
+    const detail = await response.text();
+    if (response.status === 400 && /NoSuchKey|not_found|Object not found/i.test(detail)) return false;
+    throw new Error(`Não consegui recuperar a sessão protegida do WhatsApp (${response.status}).`);
+  }
   const payload = Buffer.from(await response.arrayBuffer());
   if (payload.length < 29) throw new Error('A cópia protegida da sessão do WhatsApp está inválida.');
   const decipher = createDecipheriv('aes-256-gcm', authEncryptionKey(), payload.subarray(0, 12));
