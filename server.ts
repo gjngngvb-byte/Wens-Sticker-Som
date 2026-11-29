@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { readFile, mkdir, rm, readdir, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
-import { randomBytes, createHmac, timingSafeEqual, createHash, createCipheriv, createDecipheriv } from 'node:crypto';
+import { randomBytes, randomUUID, createHmac, timingSafeEqual, createHash, createCipheriv, createDecipheriv } from 'node:crypto';
 import makeWASocket, { DisconnectReason, useMultiFileAuthState, type WAMessage } from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
 import pino from 'pino';
@@ -124,7 +124,8 @@ async function rpc(name: string, body: Record<string, unknown>) {
 }
 async function persistSticker(sticker: Buffer, audio: Buffer, meta: StickerMeta) {
   if (!SUPABASE_URL || !SUPABASE_KEY) throw new Error('O armazenamento permanente ainda não está configurado.');
-  const id = randomBytes(16).toString('hex');
+  const id = randomUUID();
+  const deliveryCode = 'SS-' + id.replace(/-/g, '').slice(-6).toUpperCase();
   const stickerPath = `${id}/sticker.webp`, audioPath = `${id}/audio.ogg`;
   const headers = { apikey: SUPABASE_KEY, authorization: `Bearer ${SUPABASE_KEY}` };
   const upload = async (path: string, data: Buffer, contentType: string) => {
@@ -133,7 +134,7 @@ async function persistSticker(sticker: Buffer, audio: Buffer, meta: StickerMeta)
   };
   await upload(stickerPath, sticker, 'image/webp');
   try { await upload(audioPath, audio, 'audio/ogg'); } catch (error) { await fetch(`${SUPABASE_URL}/storage/v1/object/stickersom-media/${stickerPath}`, { method: 'DELETE', headers }); throw error; }
-  const record = { name: meta.name, site_name: 'StickerSom', creator_name: meta.creatorName || null, info: meta.info || null, category: meta.category, is_adult: meta.isAdult, media_type: meta.mediaType, media_path: stickerPath, audio_path: audioPath };
+  const record = { id, delivery_code: deliveryCode, name: meta.name, site_name: 'StickerSom', creator_name: meta.creatorName || null, info: meta.info || null, category: meta.category, is_adult: meta.isAdult, media_type: meta.mediaType, media_path: stickerPath, audio_path: audioPath };
   const response = await fetch(`${SUPABASE_URL}/rest/v1/stickers`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json', prefer: 'return=representation' }, body: JSON.stringify(record) });
   if (!response.ok) throw new Error(`Falha ao registrar figurinha (${response.status}).`);
   const saved = (await response.json())[0];
@@ -225,7 +226,7 @@ async function makePending(sticker: Buffer, audio: Buffer, durationMs: number, m
   if (pending.size >= 100) throw new Error('O serviço está cheio. Tente novamente em alguns minutos.');
   let code = makeCode(); while (pending.has(code)) code = makeCode();
   const saved = await persistSticker(sticker, audio, meta);
-  code = 'SS-' + String(saved.id).slice(-6).toUpperCase();
+  code = saved.delivery_code;
   pending.set(code, { sticker, audio, durationMs, expires: Date.now() + MAX_AGE });
   console.log('[StickerSom] Figurinha criada e salva na galeria:', code, 'WhatsApp conectado:', !!connectedPhone);
   return { ok: true, code, expiresIn: 900, phone: connectedPhone, whatsappUrl: connectedPhone ? `https://wa.me/${connectedPhone}?text=${encodeURIComponent(code)}` : null };
@@ -304,11 +305,11 @@ async function connect() {
           await sendSoundSticker(current, msg.key.remoteJid, { sticker: item.sticker, audio: item.audio, durationMs: item.durationMs });
           pending.delete(code);
         } else {
-          const suffix = code.slice(3).toLowerCase();
           const headers = { apikey: SUPABASE_KEY, authorization: `Bearer ${SUPABASE_KEY}` };
-          const lookup = await fetch(`${SUPABASE_URL}/rest/v1/stickers?select=media_path,audio_path&id=like.*${suffix}&status=eq.active&limit=2`, { headers });
-          const rows = lookup.ok ? await lookup.json() as Array<{media_path:string;audio_path:string}> : [];
-          if (rows.length !== 1) throw new Error(rows.length ? 'Código duplicado. Gere outra figurinha.' : 'Código não encontrado.');
+          const lookup = await fetch(`${SUPABASE_URL}/rest/v1/stickers?select=media_path,audio_path&delivery_code=eq.${encodeURIComponent(code)}&status=eq.active&limit=2`, { headers });
+          if (!lookup.ok) throw new Error(`Falha ao consultar figurinha salva (${lookup.status}).`);
+          const rows = await lookup.json() as Array<{media_path:string;audio_path:string}>;
+          if (rows.length !== 1) throw new Error(rows.length ? 'Código duplicado no armazenamento. Avise o administrador.' : 'Figurinha salva não encontrada.');
           const row = rows[0];
           const [visual, audio] = await Promise.all([
             fetch(`${SUPABASE_URL}/storage/v1/object/public/stickersom-media/${row.media_path}`),
