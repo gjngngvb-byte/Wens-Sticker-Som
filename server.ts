@@ -320,9 +320,9 @@ async function connect() {
         const displayName = (msg.pushName || 'amigo').trim().replace(/[\\r\\n]/g, ' ').slice(0, 40);
         const deliveryMessage = [
           `*╭━━━━〔 ✦ Olá, @${displayName}! ✦ 〕━━━━╮*`,
-          '🎶 Sua figurinha sonora chegou',
-          '       🎁 Crie mais:',
-          'https://stickersom.onrender.com',
+          '\u2003\u2003🎶 Sua figurinha sonora chegou',
+          '\u2003\u2003🎁 Crie mais:',
+          '\u2003\u2003https://stickersom.onrender.com',
           '*╰────〔 ✦ Sticker Som ✦ 〕────╯*'
         ].join('\\n');
         await current.sendMessage(msg.key.remoteJid, { text: deliveryMessage });
