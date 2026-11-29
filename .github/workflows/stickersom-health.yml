@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: "*/7 * * * *"
   workflow_dispatch:
+    inputs:
+      test_telegram:
+        description: "Enviar uma mensagem de teste ao Telegram"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -59,6 +65,22 @@ jobs:
           echo "detail=$detail" >> "$GITHUB_OUTPUT"
           echo "Estado atual: $status | anterior: $previous"
 
+      - name: Testar envio ao Telegram
+        if: github.event_name == 'workflow_dispatch' && inputs.test_telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        shell: bash
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "::error::Configure TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID nos Secrets do GitHub."
+            exit 1
+          fi
+          curl --fail --silent --show-error --max-time 20 \
+            -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=🧪 Teste do StickerSom: as notificações do Telegram estão funcionando!"
+
       - name: Enviar alerta ao Telegram
         if: steps.check.outputs.status != steps.check.outputs.previous
         env:
@@ -81,7 +103,7 @@ jobs:
             fi
             message="✅ StickerSom voltou a funcionar! Site e WhatsApp estão respondendo normalmente."
           elif [ "$CURRENT_STATUS" = "whatsapp_disconnected" ]; then
-            message="⚠️ ALERTA STICKERSOM: o site está online, mas o WhatsApp desconectou. Verifique a conexão."
+            message="⚠️ ALERTA STICKERSOM: o site está online, mas o WhatsApp está desconectado. Verifique a conexão."
           elif [ "$CURRENT_STATUS" = "server_error" ]; then
             message="🚨 ALERTA STICKERSOM: o servidor respondeu com erro no teste de saúde."
           else
