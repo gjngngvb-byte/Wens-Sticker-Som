@@ -7,21 +7,95 @@ on:
 
 permissions:
   contents: read
+  actions: write
+
+concurrency:
+  group: stickersom-health-monitor
+  cancel-in-progress: false
 
 jobs:
   check-site:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 3
     steps:
-      - name: Verificar saúde do StickerSom
+      - name: Recuperar estado anterior
+        uses: actions/cache/restore@v4
+        with:
+          path: .health-state
+          key: stickersom-health-${{ github.run_id }}
+          restore-keys: |
+            stickersom-health-
+
+      - name: Verificar site e WhatsApp
+        id: check
         env:
           STICKERSOM_URL: https://stickersom.onrender.com
+        shell: bash
         run: |
-          echo "Verificando $STICKERSOM_URL/health"
-          curl --fail --silent --show-error \
-            --retry 2 \
-            --retry-delay 5 \
-            --retry-all-errors \
-            --max-time 45 \
-            "$STICKERSOM_URL/health"
-          echo
+          mkdir -p .health-state
+          status="site_down"
+          detail="O servidor não respondeu ao teste de saúde."
+
+          if curl --connect-timeout 10 --max-time 40 --fail --silent --show-error \
+            "$STICKERSOM_URL/health" -o health.json 2>/dev/null; then
+            if node -e 'const h=require("./health.json"); process.exit(h && h.ok === true ? 0 : 1)' 2>/dev/null; then
+              if node -e 'const h=require("./health.json"); process.exit(h.whatsappConnected === true ? 0 : 1)' 2>/dev/null; then
+                status="healthy"
+                detail="Site e WhatsApp estão funcionando."
+              else
+                status="whatsapp_disconnected"
+                detail="O site responde, mas o WhatsApp está desconectado."
+              fi
+            else
+              status="server_error"
+              detail="O endpoint de saúde respondeu, mas indicou erro."
+            fi
+          fi
+
+          previous="$(cat .health-state/status 2>/dev/null || echo unknown)"
+          echo "$status" > .health-state/status
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          echo "detail=$detail" >> "$GITHUB_OUTPUT"
+          echo "Estado atual: $status | anterior: $previous"
+
+      - name: Enviar alerta ao Telegram
+        if: steps.check.outputs.status != steps.check.outputs.previous
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          CURRENT_STATUS: ${{ steps.check.outputs.status }}
+          PREVIOUS_STATUS: ${{ steps.check.outputs.previous }}
+          DETAIL: ${{ steps.check.outputs.detail }}
+        shell: bash
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "::warning::Configure TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID nos Secrets do GitHub para receber alertas."
+            exit 0
+          fi
+
+          if [ "$CURRENT_STATUS" = "healthy" ]; then
+            if [ "$PREVIOUS_STATUS" = "unknown" ]; then
+              echo "Primeira verificação saudável. Nenhum alerta de recuperação necessário."
+              exit 0
+            fi
+            message="✅ StickerSom voltou a funcionar! Site e WhatsApp estão respondendo normalmente."
+          elif [ "$CURRENT_STATUS" = "whatsapp_disconnected" ]; then
+            message="⚠️ ALERTA STICKERSOM: o site está online, mas o WhatsApp desconectou. Verifique a conexão."
+          elif [ "$CURRENT_STATUS" = "server_error" ]; then
+            message="🚨 ALERTA STICKERSOM: o servidor respondeu com erro no teste de saúde."
+          else
+            message="🚨 ALERTA STICKERSOM: o site parece estar fora do ar ou não respondeu ao teste."
+          fi
+
+          curl --fail --silent --show-error --max-time 20 \
+            -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=${message}"
+
+      - name: Salvar estado para evitar alertas repetidos
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .health-state
+          key: stickersom-health-${{ github.run_id }}
