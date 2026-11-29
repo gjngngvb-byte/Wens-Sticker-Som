@@ -320,7 +320,7 @@ async function connect() {
         }
         const displayName = (msg.pushName || 'amigo').replace(/[\r\n]/g, ' ').trim();
         const indentMain = '\u00A0'.repeat(6);
-        const indentCallout = '\u00A0'.repeat(15);
+        const indentCallout = '\u00A0'.repeat(25);
         const deliveryMessage = [
           `*╭━━━━〔 ✦ Olá, @${displayName}! ✦ 〕━━━━╮*`,
           `${indentMain}_🎶 Sua figurinha sonora chegou_`,
