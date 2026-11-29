@@ -317,7 +317,15 @@ async function connect() {
           if (!visual.ok || !audio.ok) throw new Error('Não consegui baixar a mídia.');
           await sendSoundSticker(current, msg.key.remoteJid, { sticker: Buffer.from(await visual.arrayBuffer()), audio: Buffer.from(await audio.arrayBuffer()), durationMs: 10000 });
         }
-        await current.sendMessage(msg.key.remoteJid, { text: '🔊 Sua figurinha sonora chegou! Toque nela para ouvir.\nhttps://stickersom.onrender.com' });
+        const displayName = (msg.pushName || 'amigo').trim().replace(/[\\r\\n]/g, ' ').slice(0, 40);
+        const deliveryMessage = [
+          `*╭━━━━〔 ✦ Olá, @${displayName}! ✦ 〕━━━━╮*`,
+          '🎶 Sua figurinha sonora chegou',
+          '       🎁 Crie mais:',
+          'https://stickersom.onrender.com',
+          '*╰────〔 ✦ Sticker Som ✦ 〕────╯*'
+        ].join('\\n');
+        await current.sendMessage(msg.key.remoteJid, { text: deliveryMessage });
       } catch (error) {
         console.error('[StickerSom] Falha no envio:', error);
         await current.sendMessage(msg.key.remoteJid, { text: 'Não consegui entregar essa figurinha agora. Tente gerar outra pelo site.' });
