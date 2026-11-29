@@ -51,7 +51,7 @@ async function uploadAuthSnapshot() {
   if (!response.ok) throw new Error(`Falha ao proteger a sessão do WhatsApp (${response.status}).`);
 }
 async function restoreAuthSnapshot() {
-  const response = await fetch(`${SUPABASE_URL}/storage/v1/object/${AUTH_BUCKET}/${AUTH_OBJECT}`, { headers: serviceHeaders() });
+  const response = await fetch(`${SUPABASE_URL}/storage/v1/object/authenticated/${AUTH_BUCKET}/${AUTH_OBJECT}`, { headers: serviceHeaders() });
   if (response.status === 404) return false;
   if (!response.ok) throw new Error(`Não consegui recuperar a sessão protegida do WhatsApp (${response.status}).`);
   const payload = Buffer.from(await response.arrayBuffer());
