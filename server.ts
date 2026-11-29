@@ -319,12 +319,12 @@ async function connect() {
           await sendSoundSticker(current, msg.key.remoteJid, { sticker: Buffer.from(await visual.arrayBuffer()), audio: Buffer.from(await audio.arrayBuffer()), durationMs: 10000 });
         }
         const displayName = (msg.pushName || 'amigo').replace(/[\r\n]/g, ' ').trim();
-        const indentMain = '\u00A0'.repeat(9);
+        const indentMain = '\u00A0'.repeat(6);
         const indentCallout = '\u00A0'.repeat(15);
         const deliveryMessage = [
           `*╭━━━━〔 ✦ Olá, @${displayName}! ✦ 〕━━━━╮*`,
-          `${indentMain}🎶 Sua figurinha sonora chegou`,
-          `${indentCallout}🎁 Crie mais:`,
+          `${indentMain}_🎶 Sua figurinha sonora chegou_`,
+          `${indentCallout}_🎁 Crie mais:_`,
           `${indentMain}https://stickersom.onrender.com`,
           '*╰────〔 ✦ Sticker Som ✦ 〕────╯*'
         ].join('\n');
