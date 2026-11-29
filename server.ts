@@ -1,8 +1,8 @@
 import { createServer } from 'node:http';
-import { readFile, mkdir, rm } from 'node:fs/promises';
+import { readFile, mkdir, rm, readdir, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
-import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
+import { randomBytes, createHmac, timingSafeEqual, createHash, createCipheriv, createDecipheriv } from 'node:crypto';
 import makeWASocket, { DisconnectReason, useMultiFileAuthState, type WAMessage } from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
 import pino from 'pino';
@@ -20,6 +20,67 @@ const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
 const ADMIN_PASSWORD = process.env.STICKERSOM_ADMIN_PASSWORD || '';
 const ADMIN_SESSION_SECRET = process.env.STICKERSOM_ADMIN_SESSION_SECRET || ADMIN_PASSWORD;
 const ADMIN_COOKIE = 'stickersom_admin';
+const AUTH_BUCKET = 'stickersom-private';
+const AUTH_OBJECT = 'whatsapp/session.enc';
+let authInitialized = false;
+let authPersistenceQueue: Promise<void> = Promise.resolve();
+
+function authEncryptionKey() {
+  const secret = process.env.STICKERSOM_AUTH_ENCRYPTION_KEY || SUPABASE_SERVICE_KEY;
+  if (!secret) throw new Error('Configure uma chave secreta para proteger a sessão do WhatsApp.');
+  return createHash('sha256').update('StickerSom WhatsApp auth v1:' + secret).digest();
+}
+async function uploadAuthSnapshot() {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) throw new Error('O armazenamento seguro da sessão do WhatsApp não está configurado.');
+  const entries = await readdir(AUTH_DIR, { withFileTypes: true });
+  const files: Record<string, string> = {};
+  for (const entry of entries) {
+    if (!entry.isFile() || entry.name.includes('/') || entry.name.includes('\\')) continue;
+    files[entry.name] = await readFile(join(AUTH_DIR, entry.name), 'utf8');
+  }
+  const plain = Buffer.from(JSON.stringify({ version: 1, files }), 'utf8');
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', authEncryptionKey(), iv);
+  const ciphertext = Buffer.concat([cipher.update(plain), cipher.final()]);
+  const payload = Buffer.concat([iv, cipher.getAuthTag(), ciphertext]);
+  const response = await fetch(`${SUPABASE_URL}/storage/v1/object/${AUTH_BUCKET}/${AUTH_OBJECT}`, {
+    method: 'POST',
+    headers: { ...serviceHeaders(), 'content-type': 'application/octet-stream', 'x-upsert': 'true' },
+    body: new Uint8Array(payload)
+  });
+  if (!response.ok) throw new Error(`Falha ao proteger a sessão do WhatsApp (${response.status}).`);
+}
+async function restoreAuthSnapshot() {
+  const response = await fetch(`${SUPABASE_URL}/storage/v1/object/${AUTH_BUCKET}/${AUTH_OBJECT}`, { headers: serviceHeaders() });
+  if (response.status === 404) return false;
+  if (!response.ok) throw new Error(`Não consegui recuperar a sessão protegida do WhatsApp (${response.status}).`);
+  const payload = Buffer.from(await response.arrayBuffer());
+  if (payload.length < 29) throw new Error('A cópia protegida da sessão do WhatsApp está inválida.');
+  const decipher = createDecipheriv('aes-256-gcm', authEncryptionKey(), payload.subarray(0, 12));
+  decipher.setAuthTag(payload.subarray(12, 28));
+  const plain = Buffer.concat([decipher.update(payload.subarray(28)), decipher.final()]);
+  const snapshot = JSON.parse(plain.toString('utf8')) as { version?: number; files?: Record<string, string> };
+  if (snapshot.version !== 1 || !snapshot.files || typeof snapshot.files !== 'object') throw new Error('Formato da sessão protegida do WhatsApp não reconhecido.');
+  await rm(AUTH_DIR, { recursive: true, force: true });
+  await mkdir(AUTH_DIR, { recursive: true });
+  for (const [name, contents] of Object.entries(snapshot.files)) {
+    if (!name || name !== name.split(/[\\/]/).pop() || name === '.' || name === '..' || typeof contents !== 'string') continue;
+    await writeFile(join(AUTH_DIR, name), contents, 'utf8');
+  }
+  return true;
+}
+async function deleteRemoteAuthSnapshot() {
+  const response = await fetch(`${SUPABASE_URL}/storage/v1/object/${AUTH_BUCKET}/${AUTH_OBJECT}`, { method: 'DELETE', headers: serviceHeaders() });
+  if (!response.ok && response.status !== 404) throw new Error(`Não consegui apagar a sessão protegida do WhatsApp (${response.status}).`);
+}
+function queueAuthPersistence(write: () => Promise<void>) {
+  const next = authPersistenceQueue.catch(() => {}).then(async () => {
+    await write();
+    await uploadAuthSnapshot();
+  });
+  authPersistenceQueue = next;
+  return next;
+}
 const CATEGORIES = ['engracado','triste','amor','raiva','reacoes','fofo','jogos','filmes_series','musica','animais','troll','adulto','outros'];
 type StickerMeta = { name: string; creatorName: string; info: string; category: string; isAdult: boolean; mediaType: 'image'|'gif'|'video' };
 async function createEmbedding(meta: StickerMeta) {
@@ -146,11 +207,21 @@ async function makePending(sticker: Buffer, audio: Buffer, durationMs: number, m
 
 async function connect() {
   await mkdir(AUTH_DIR, { recursive: true });
+  let restored = false;
+  if (!authInitialized) {
+    restored = await restoreAuthSnapshot();
+    authInitialized = true;
+  }
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+  const originalKeysSet = state.keys.set.bind(state.keys);
+  (state.keys as any).set = async (data: any) => queueAuthPersistence(() => originalKeysSet(data));
+  if (!restored) await queueAuthPersistence(async () => {});
   const current = makeWASocket({ auth: state, logger, printQRInTerminal: false, markOnlineOnConnect: false, syncFullHistory: false });
   socket = current;
   pairingRegistered = !!state.creds.registered;
-  current.ev.on('creds.update', saveCreds);
+  current.ev.on('creds.update', () => {
+    void queueAuthPersistence(saveCreds).catch(error => console.error('[StickerSom] Falha ao salvar a sessão protegida:', error));
+  });
   current.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
     if (qr) {
       pairingReady = true;
@@ -389,6 +460,9 @@ const server = createServer(async (req, res) => {
       }
       return json(res, 200, { ok: true, stickers });
     }
+    if (req.method === 'GET' && url.pathname === '/health') {
+      return json(res, 200, { ok: true, service: 'stickersom', whatsappConnected: !!connectedPhone, whatsappState: connectionState, checkedAt: new Date().toISOString() });
+    }
     if (req.method === 'GET' && url.pathname === '/api/status') {
       return json(res, 200, { ok: true, connected: !!connectedPhone, phone: connectedPhone, connectionState });
     }
@@ -399,7 +473,7 @@ const server = createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/pair') {
       if (!isAdmin(req)) { res.writeHead(302,{location:'/gallery'}); return res.end(); }
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      return res.end(`<!doctype html><html lang="pt-BR" data-theme="system"><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Conectar WhatsApp | StickerSom</title><link rel="stylesheet" href="/styles.css"></head><body class="pair-page"><header class="top"><div class="top-left"><button class="menu-trigger" id="menuOpen" aria-label="Abrir menu">☰</button><div class="drawer-backdrop" id="drawerBackdrop" hidden></div><aside class="side-drawer" id="sideDrawer" aria-label="Menu principal" aria-hidden="true"><div class="drawer-head"><b>StickerSom</b><a id="drawerFeatured" class="drawer-featured" href="/gallery" aria-label="ADM indica" title="ADM indica">♪</a></div><a href="/gallery">▦ Galeria</a><a href="/">✦ Criar figurinhas</a><a href="/gallery#selected">✓ Selecionados</a><a href="/pair" id="adminConnectLink" hidden>⌁ Conectar WhatsApp</a><details class="drawer-tools"><summary>🧰 Ferramentas</summary><div class="drawer-tool-links"><a href="https://noadsdl.com/" target="_blank" rel="noopener noreferrer">▶ Baixar vídeos do YouTube ↗</a><a href="https://www.myinstants.com/pt/index/br/" target="_blank" rel="noopener noreferrer">♫ Baixar efeitos sonoros ↗</a><a href="https://snapinsta.com.br/" target="_blank" rel="noopener noreferrer">◎ Baixar conteúdo do Instagram ↗</a><a href="https://snaptik.fi/pt" target="_blank" rel="noopener noreferrer">♪ Baixar vídeos do TikTok ↗</a><a href="https://giphy.com/explore/imagens" target="_blank" rel="noopener noreferrer">▧ Baixar GIFs ↗</a></div></details><div class="drawer-admin-area"><button id="adminLogin" class="drawer-admin">♙ Administrador</button><div id="adminLoginPanel" class="admin-login-panel" hidden><label for="adminPassword">Senha do administrador</label><input id="adminPassword" type="password" autocomplete="current-password" placeholder="••••••••" aria-label="Senha do administrador"><button id="adminLoginSubmit" type="button">Entrar</button><p id="adminLoginStatus" role="status"></p></div><a href="/gallery#adminRequests" id="adminRequestsLink" hidden>▤ Solicitações de exclusão</a><button id="adminLogout" class="drawer-admin" hidden>Sair da administração</button></div></aside></div><a class="brand" href="/"><span class="brand-mark">♪</span><span>sticker<strong>som</strong></span></a><button class="theme-toggle" id="themeToggle" type="button" aria-label="Alternar tema" title="Tema: sistema">◐</button><a class="online connect-button" id="connection" href="/pair" hidden>⌁ Conectar WhatsApp</a></header><main class="pair-content"><h2>Conectar WhatsApp StickerSom</h2><p id="state">${connectedPhone ? 'WhatsApp já conectado: +' + connectedPhone : 'Escolha uma forma de conexão'}</p><section class="pair-panel"><h3>Por código</h3><p>Digite o número que será conectado, com código do país. Ex.: 5511999999999</p><input id="phone" inputmode="numeric" autocomplete="tel" placeholder="5511999999999"><button id="request">Gerar código de pareamento</button><h1 id="paircode" style="letter-spacing:5px"></h1><p id="message" aria-live="polite">No WhatsApp: Aparelhos conectados → Conectar aparelho → Conectar com número de telefone</p></section><section class="pair-panel"><h3>Ou use QR Code</h3><img id="qrImage" width="280" style="max-width:100%;display:none" alt="QR Code para conectar WhatsApp"><p id="qrHint">Aguardando QR Code…</p><p>WhatsApp → Aparelhos conectados → Conectar aparelho</p></section><section class="pair-panel"><h3>Problemas de conexão?</h3><p>Limpe a sessão salva e conecte o WhatsApp novamente.</p><button id="resetSession" class="danger">Desconectar e limpar sessão</button><p id="resetMessage" aria-live="polite"></p></section><script>document.getElementById('phone').addEventListener('input',e=>{const el=e.target;const digits=el.value.replace(/[^0-9]/g,'');if(el.value!==digits)el.value=digits;});
+      return res.end(`<!doctype html><html lang="pt-BR" data-theme="system"><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Conectar WhatsApp | StickerSom</title><link rel="stylesheet" href="/styles.css"></head><body class="pair-page"><header class="top"><div class="top-left"><button class="menu-trigger" id="menuOpen" aria-label="Abrir menu">☰</button><div class="drawer-backdrop" id="drawerBackdrop" hidden></div><aside class="side-drawer" id="sideDrawer" aria-label="Menu principal" aria-hidden="true"><div class="drawer-head"><b>StickerSom</b><a id="drawerFeatured" class="drawer-featured" href="/gallery" aria-label="ADM indica" title="ADM indica">♪</a></div><a href="/gallery">▦ Galeria</a><a href="/">✦ Criar figurinhas</a><a href="/gallery#selected">✓ Selecionados</a><a href="/pair" id="adminConnectLink" hidden>⌁ Conectar WhatsApp</a><details class="drawer-tools"><summary>🧰 Ferramentas</summary><div class="drawer-tool-links"><a href="https://noadsdl.com/" target="_blank" rel="noopener noreferrer">▶ Baixar vídeos do YouTube ↗</a><a href="https://www.myinstants.com/pt/index/br/" target="_blank" rel="noopener noreferrer">♫ Baixar efeitos sonoros ↗</a><a href="https://snapinsta.com.br/" target="_blank" rel="noopener noreferrer">◎ Baixar conteúdo do Instagram ↗</a><a href="https://snaptik.fi/pt" target="_blank" rel="noopener noreferrer">♪ Baixar vídeos do TikTok ↗</a><a href="https://giphy.com/explore/imagens" target="_blank" rel="noopener noreferrer">▧ Baixar GIFs ↗</a></div></details><div class="drawer-admin-area"><button id="adminLogin" class="drawer-admin">♙ Administrador</button><div id="adminLoginPanel" class="admin-login-panel" hidden><label for="adminPassword">Senha do administrador</label><input id="adminPassword" type="password" autocomplete="current-password" placeholder="••••••••" aria-label="Senha do administrador"><button id="adminLoginSubmit" type="button">Entrar</button><p id="adminLoginStatus" role="status"></p></div><a href="/gallery#adminRequests" id="adminRequestsLink" hidden>▤ Solicitações de exclusão</a><button id="adminLogout" class="drawer-admin" hidden>Sair da administração</button></div></aside></div><a class="brand" href="/"><span class="brand-mark">♪</span><span>sticker<strong>som</strong></span></a><button class="theme-toggle" id="themeToggle" type="button" aria-label="Alternar tema" title="Tema: sistema">◐</button><a class="online connect-button" id="connection" href="/pair" hidden>⌁ Conectar WhatsApp</a></header><main class="pair-content"><h2>Conectar WhatsApp StickerSom</h2><p id="state">${connectedPhone ? 'WhatsApp já conectado: +' + connectedPhone : 'Escolha uma forma de conexão'}</p><section class="pair-panel"><h3>Por código</h3><p>Digite o número que será conectado, com código do país. Ex.: 5511999999999</p><input id="phone" inputmode="numeric" autocomplete="tel" placeholder="5511999999999"><button id="request">Gerar código de pareamento</button><h1 id="paircode" style="letter-spacing:5px"></h1><p id="message" aria-live="polite">No WhatsApp: Aparelhos conectados → Conectar aparelho → Conectar com número de telefone</p></section><section class="pair-panel"><h3>Ou use QR Code</h3><img id="qrImage" width="280" style="max-width:100%;display:none" alt="QR Code para conectar WhatsApp"><p id="qrHint">Aguardando QR Code…</p><p>WhatsApp → Aparelhos conectados → Conectar aparelho</p></section><section class="pair-panel"><h3>Problemas de conexão?</h3><p>Desconecte o WhatsApp e apague a sessão salva somente quando quiser fazer um novo pareamento.</p><button id="resetSession" class="danger">Desconectar WhatsApp e apagar sessão</button><p id="resetMessage" aria-live="polite"></p></section><script>document.getElementById('phone').addEventListener('input',e=>{const el=e.target;const digits=el.value.replace(/[^0-9]/g,'');if(el.value!==digits)el.value=digits;});
 document.getElementById('request').onclick=async()=>{const phone=document.getElementById('phone').value.replace(/[^0-9]/g,'');const msg=document.getElementById('message');const btn=document.getElementById('request');document.getElementById('paircode').textContent='';msg.textContent='Solicitando código…';btn.disabled=true;try{const r=await fetch('/api/pairing-code',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({phone})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Não foi possível gerar o código.');document.getElementById('paircode').textContent=d.code;msg.textContent='No celular, abra Aparelhos conectados → Conectar aparelho → Conectar com número de telefone e digite este código.'}catch(e){msg.textContent=e.message}finally{btn.disabled=false}};</script><script>
 const state=document.getElementById('state');
 const qrImage=document.getElementById('qrImage');
@@ -407,16 +481,16 @@ const qrHint=document.getElementById('qrHint');
 async function refreshQr(){try{const r=await fetch('/api/qr',{cache:'no-store'});const d=await r.json();if(d.qr){qrImage.src=d.qr;qrImage.style.display='inline-block';qrHint.textContent='Leia este código com o WhatsApp.';}else if(!d.connected){qrImage.style.display='none';qrHint.textContent='Aguardando o WhatsApp disponibilizar o QR Code…';}}catch{}setTimeout(refreshQr,2000);}
 refreshQr();
 document.getElementById('resetSession').onclick=async()=>{
-  if(!confirm('Isso vai desconectar o WhatsApp do StickerSom e apagar a sessão salva neste servidor. Depois será necessário conectar novamente pelo QR Code ou código. Continuar?'))return;
+  if(!confirm('Isso vai desconectar o WhatsApp e apagar a sessão protegida. Depois será necessário conectar novamente pelo QR Code ou código. Continuar?'))return;
   const btn=document.getElementById('resetSession'),msg=document.getElementById('resetMessage');
-  btn.disabled=true;msg.textContent='Limpando sessão e reiniciando conexão…';
+  btn.disabled=true;msg.textContent='Desconectando WhatsApp e apagando a sessão protegida…';
   try{
     const r=await fetch('/api/reset-session',{method:'POST'});
     const d=await r.json();
     if(!r.ok)throw new Error(d.error||'Não foi possível limpar a sessão.');
     document.getElementById('paircode').textContent='';
-    document.getElementById('message').textContent='Sessão limpa. Aguarde o QR Code e conecte novamente.';
-    msg.textContent='Sessão apagada. O QR Code será atualizado em instantes.';
+    document.getElementById('message').textContent='WhatsApp desconectado. Aguarde o novo QR Code para conectar novamente.';
+    msg.textContent='Sessão protegida apagada. O QR Code será atualizado em instantes.';
   }catch(e){msg.textContent=e.message;btn.disabled=false;}
 };
 async function waitForConnection(){
@@ -449,13 +523,16 @@ if(!false) waitForConnection();
         const oldSocket = socket;
         socket = undefined;
         if (oldSocket) {
-          try { oldSocket.end(new Error('Sessão reiniciada pelo painel StickerSom')); } catch {}
+          try { await oldSocket.logout(); } catch {
+            try { oldSocket.end(new Error('WhatsApp desconectado manualmente pelo painel StickerSom')); } catch {}
+          }
         }
+        await authPersistenceQueue.catch(() => {});
+        await deleteRemoteAuthSnapshot();
         await rm(AUTH_DIR, { recursive: true, force: true });
         await mkdir(AUTH_DIR, { recursive: true });
-        pending.clear();
-        prepared.clear();
-        console.log('[StickerSom] Sessão WhatsApp apagada manualmente.');
+        authInitialized = true;
+        console.log('[StickerSom] Sessão WhatsApp apagada manualmente pelo administrador.');
         setTimeout(() => {
           resettingSession = false;
           void connect().catch(error => {
