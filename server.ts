@@ -360,7 +360,7 @@ const server = createServer(async (req, res) => {
       const section = url.searchParams.get('section') || 'all';
       let stickers:any[] = await listStickers(category);
       if (section === 'new') stickers = stickers.slice(0,12);
-      else if (section === 'featured') stickers = stickers.filter((s:any) => s.is_featured);
+      else if (section === 'featured') stickers = stickers.filter((s:any) => s.is_featured).slice(0,1);
       else if (section === 'trending' || section === 'spotlight') {
         const ranked:any[] = await rpc('stickersom_trending',{p_days:section==='spotlight'?14:30,p_limit:30});
         const rank = new Map(ranked.map((x:any)=>[String(x.sticker_id),Number(x.score)]));
