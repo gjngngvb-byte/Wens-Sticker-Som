@@ -613,7 +613,7 @@ if(!false) waitForConnection();
       if (bucket && bucket.reset > now && bucket.count >= 5) return json(res,429,{error:'Muitas criações. Aguarde um minuto.'});
       if (!bucket || bucket.reset < now) rate.set(ip,{count:1,reset:now+60_000}); else bucket.count++;
       const mode=url.searchParams.get('mode')||'video-original';
-      const meta: StickerMeta = { name: (url.searchParams.get('name') || '').trim().slice(0,120), creatorName: (url.searchParams.get('creator') || '').trim().slice(0,80), info: (url.searchParams.get('info') || '').trim().slice(0,500), category: url.searchParams.get('category') || '', isAdult: url.searchParams.get('isAdult') === 'true', mediaType: mode === 'image-audio' ? (String(req.headers['content-type']||'').includes('gif') ? 'gif' : 'image') : 'video' };
+      const meta: StickerMeta = { name: (url.searchParams.get('name') || '').trim().slice(0,120), creatorName: (url.searchParams.get('creator') || '').trim().slice(0,80) || 'stickersom.onrender.com', info: (url.searchParams.get('info') || '').trim().slice(0,500) || 'Criado com carinho no StickerSom.', category: url.searchParams.get('category') || '', isAdult: url.searchParams.get('isAdult') === 'true', mediaType: mode === 'image-audio' ? (String(req.headers['content-type']||'').includes('gif') ? 'gif' : 'image') : 'video' };
       if (!meta.name) return json(res,400,{error:'Dê um nome para a figurinha.'});
       if (!CATEGORIES.includes(meta.category)) return json(res,400,{error:'Escolha uma categoria válida.'});
       if(!['image-audio','video-audio','video-original'].includes(mode))return json(res,400,{error:'Modo inválido.'});
@@ -627,11 +627,11 @@ if(!false) waitForConnection();
       if(mode==='image-audio'){
         if(!type.startsWith('image/'))return json(res,415,{error:'Envie uma imagem ou GIF.'});
         visual=type.includes('gif')
-          ? await createAnimatedSticker(input,{fit:'cortar',withAudio:false,durationSec:10,meta:{packName:'StickerSom',publisher:'StickerSom'}})
-          : await createImageSoundSticker(input,{packName:'StickerSom',publisher:'StickerSom'});
+          ? await createAnimatedSticker(input,{fit:'cortar',withAudio:false,durationSec:10,meta:{packName:'StickerSom',publisher:meta.creatorName}})
+          : await createImageSoundSticker(input,{packName:'StickerSom',publisher:meta.creatorName});
       }else{
         if(!type.startsWith('video/'))return json(res,415,{error:'Envie um vídeo.'});
-        visual=await createAnimatedSticker(input,{fit:'cortar',withAudio:mode==='video-original',startSec,durationSec:duration,meta:{packName:'StickerSom',publisher:'StickerSom'}});
+        visual=await createAnimatedSticker(input,{fit:'cortar',withAudio:mode==='video-original',startSec,durationSec:duration,meta:{packName:'StickerSom',publisher:meta.creatorName}});
       }
       if(mode==='video-original'){
         if(!visual.audio||visual.audioSilent)return json(res,422,{error:visual.audioSilent?'O trecho selecionado está sem áudio.':'Esse vídeo não tem áudio. Escolha outro modo ou outro vídeo.'});
@@ -654,7 +654,7 @@ if(!false) waitForConnection();
       const finalDuration=Math.min(10,Math.max(item.videoDurationSec,audioDuration));
       let finalSticker=item.sticker;
       if(finalDuration>item.videoDurationSec+0.03){
-        const extended=await createAnimatedSticker(item.source,{fit:'cortar',startSec:item.startSec,durationSec:finalDuration,loopVideo:true,meta:{packName:'StickerSom',publisher:'StickerSom'}});
+        const extended=await createAnimatedSticker(item.source,{fit:'cortar',startSec:item.startSec,durationSec:finalDuration,loopVideo:true,meta:{packName:'StickerSom',publisher:item.meta.creatorName}});
         finalSticker=extended.sticker;
       }
       const sound=await createAudioTrack(audioInput,finalDuration,audioDuration+0.02<finalDuration);
