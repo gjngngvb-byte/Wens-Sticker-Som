@@ -14,7 +14,23 @@ themeButton?.addEventListener('click',()=>{
  const current=themeOptions.indexOf(document.documentElement.dataset.theme||'system');
  applyTheme(themeOptions[(current+1)%themeOptions.length]);
 });
-const drawer=document.getElementById('sideDrawer'),backdrop=document.getElementById('drawerBackdrop');function closeMenu(){drawer.classList.remove('open');drawer.setAttribute('aria-hidden','true');backdrop.hidden=true;}document.getElementById('menuOpen').addEventListener('click',()=>{drawer.classList.add('open');drawer.setAttribute('aria-hidden','false');backdrop.hidden=false;});document.getElementById('menuClose').addEventListener('click',closeMenu);backdrop.addEventListener('click',closeMenu);
+const drawer=document.getElementById('sideDrawer'),backdrop=document.getElementById('drawerBackdrop');
+function closeMenu(){drawer?.classList.remove('open');drawer?.setAttribute('aria-hidden','true');if(backdrop)backdrop.hidden=true;}
+document.getElementById('menuOpen')?.addEventListener('click',()=>{drawer.classList.add('open');drawer.setAttribute('aria-hidden','false');backdrop.hidden=false;loadDrawerFeatured();});
+backdrop?.addEventListener('click',closeMenu);
+let drawerTouchX=0,drawerTouchY=0;
+drawer?.addEventListener('touchstart',e=>{const t=e.changedTouches[0];drawerTouchX=t.clientX;drawerTouchY=t.clientY;},{passive:true});
+drawer?.addEventListener('touchend',e=>{const t=e.changedTouches[0],dx=t.clientX-drawerTouchX,dy=t.clientY-drawerTouchY;if(dx < -65 && Math.abs(dx)>Math.abs(dy)*1.25)closeMenu();},{passive:true});
+async function loadDrawerFeatured(){
+ const link=document.getElementById('drawerFeatured');
+ if(!link)return;
+ try{
+  const r=await fetch('/api/gallery?section=featured',{cache:'no-store'}),d=await r.json(),item=(d.stickers||[])[0];
+  link.replaceChildren();
+  if(item){const img=document.createElement('img');img.src=item.media_url;img.alt='Figurinha indicada pelo administrador';link.href='/gallery?sticker='+encodeURIComponent(item.id);link.title='ADM indica: '+item.name;link.append(img);}
+  else{link.href='/gallery';link.title='ADM indica';link.textContent='♪';}
+ }catch{link.href='/gallery';link.textContent='♪';}
+}
 const adminLogin=document.getElementById('adminLogin'),adminLink=document.getElementById('adminRequestsLink'),adminLogout=document.getElementById('adminLogout');
 async function refreshAdmin(){
  try{
@@ -22,6 +38,7 @@ async function refreshAdmin(){
   if(adminLink)adminLink.hidden=!yes;
   if(adminLogout)adminLogout.hidden=!yes;
   if(adminLogin)adminLogin.hidden=yes;
+  if(adminLoginPanel)adminLoginPanel.hidden=yes;
   const adminConnect=document.getElementById('adminConnectLink');
   const connection=document.getElementById('connection');
   if(adminConnect)adminConnect.hidden=!yes;
@@ -61,7 +78,25 @@ document.getElementById('closeConnect')?.addEventListener('click',closeConnectio
 document.getElementById('laterConnect')?.addEventListener('click',closeConnectionNotice);
 document.getElementById('connectModal')?.addEventListener('click',e=>{if(e.target.classList.contains('connect-backdrop'))closeConnectionNotice();});
 document.querySelectorAll('.side-drawer a[href^="/"]').forEach(a=>a.addEventListener('click',closeMenu));
-adminLogin?.addEventListener('click',async()=>{const password=prompt('Senha do administrador:');if(password===null)return;try{const r=await fetch('/api/admin/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password})});const d=await r.json();if(!r.ok)throw Error(d.error||'Não foi possível entrar.');closeMenu();await refreshAdmin();}catch(e){alert(e.message);}});
+loadDrawerFeatured();
+const adminLoginPanel=document.getElementById('adminLoginPanel'),adminPassword=document.getElementById('adminPassword'),adminLoginSubmit=document.getElementById('adminLoginSubmit'),adminLoginStatus=document.getElementById('adminLoginStatus');
+adminLogin?.addEventListener('click',()=>{if(adminLoginPanel)adminLoginPanel.hidden=!adminLoginPanel.hidden;if(!adminLoginPanel?.hidden)adminPassword?.focus();});
+async function submitAdminLogin(){
+ const password=adminPassword?.value||'';if(!password)return;
+ adminPassword.blur();
+ if(adminLoginSubmit)adminLoginSubmit.disabled=true;
+ if(adminLoginStatus)adminLoginStatus.textContent='Verificando…';
+ try{
+  const r=await fetch('/api/admin/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password})}),d=await r.json();
+  if(!r.ok)throw Error(d.error||'Não foi possível entrar.');
+  adminPassword.value='';if(adminLoginPanel)adminLoginPanel.hidden=true;if(adminLoginStatus)adminLoginStatus.textContent='';
+  closeMenu();await refreshAdmin();
+ }catch(e){if(adminLoginStatus)adminLoginStatus.textContent=e.message;adminPassword?.focus();}
+ finally{if(adminLoginSubmit)adminLoginSubmit.disabled=false;}
+}
+adminLoginSubmit?.addEventListener('click',submitAdminLogin);
+adminPassword?.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();submitAdminLogin();}});
+
 adminLogout?.addEventListener('click',async()=>{await fetch('/api/admin/logout',{method:'POST'});await refreshAdmin();closeMenu();});
 adminLink?.addEventListener('click',()=>{closeMenu();});
 refreshAdmin();
