@@ -155,6 +155,7 @@ let socket: ReturnType<typeof makeWASocket> | undefined;
 let qrDataUrl = '';
 let connectedPhone = '';
 let connectionState: 'connecting' | 'open' | 'close' = 'connecting';
+let whatsappWasConnected = false;
 let pairingRegistered = false;
 let pairingReady = false;
 let lastPairingRequest = 0;
@@ -163,6 +164,27 @@ let resettingSession = false;
 let resetInProgress = false;
 const rate = new Map<string, { count: number; reset: number }>();
 
+async function notifyTelegramConnection(connected: boolean) {
+  const token = process.env.TELEGRAM_BOT_TOKEN || '';
+  const chatId = process.env.TELEGRAM_CHAT_ID || '';
+  if (!token || !chatId) {
+    console.warn('[StickerSom] Alertas imediatos do Telegram não configurados no Render.');
+    return;
+  }
+  const text = connected
+    ? '✅ StickerSom: WhatsApp conectado! A conexão está ativa.'
+    : '⚠️ StickerSom: WhatsApp desconectado. Verifique a conexão.';
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, text })
+    });
+    if (!response.ok) throw new Error(`Telegram respondeu ${response.status}: ${(await response.text()).slice(0, 300)}`);
+  } catch (error) {
+    console.error('[StickerSom] Falha ao enviar alerta imediato ao Telegram:', error);
+  }
+}
 function adminSignature(payload: string) { return createHmac('sha256', ADMIN_SESSION_SECRET).update(payload).digest('hex'); }
 function adminCookieToken() { const payload = String(Date.now() + 12 * 60 * 60 * 1000); return payload + '.' + adminSignature(payload); }
 function isAdmin(req: import('node:http').IncomingMessage) {
@@ -239,11 +261,15 @@ async function connect() {
       qrDataUrl = '';
       connectedPhone = current.user?.id?.split(':')[0]?.split('@')[0] || '';
       console.log('[StickerSom] WhatsApp conectado:', connectedPhone);
+      if (!whatsappWasConnected) void notifyTelegramConnection(true);
+      whatsappWasConnected = true;
     }
     if (connection === 'close' && socket === current) {
       pairingReady = false;
       connectionState = 'close';
       connectedPhone = '';
+      if (whatsappWasConnected) void notifyTelegramConnection(false);
+      whatsappWasConnected = false;
       if (resettingSession) return;
       const status = (lastDisconnect?.error as { output?: { statusCode?: number } })?.output?.statusCode;
       if (status === DisconnectReason.loggedOut) {
