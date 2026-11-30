@@ -245,8 +245,19 @@ function json(res: import('node:http').ServerResponse, status: number, body: obj
   res.end(JSON.stringify(body));
 }
 function messageText(m: WAMessage): string {
-  const c = m.message;
-  return c?.conversation || c?.extendedTextMessage?.text || c?.imageMessage?.caption || c?.videoMessage?.caption || '';
+  let c: any = m.message;
+  // WhatsApp pode encapsular o texto em mensagens temporárias ou de visualização única.
+  for (let i = 0; i < 6 && c; i++) {
+    const nested = c.ephemeralMessage?.message
+      || c.viewOnceMessage?.message
+      || c.viewOnceMessageV2?.message
+      || c.viewOnceMessageV2Extension?.message
+      || c.documentWithCaptionMessage?.message
+      || c.editedMessage?.message;
+    if (!nested) break;
+    c = nested;
+  }
+  return String(c?.conversation || c?.extendedTextMessage?.text || c?.imageMessage?.caption || c?.videoMessage?.caption || '').replace(/[\\u200e\\u200f\\u202a-\\u202e]/g, '').trim();
 }
 function cleanExpired() {
   const now = Date.now();
@@ -323,7 +334,7 @@ async function connect() {
       const alternateNumber = msg.key.remoteJidAlt?.split(':')[0]?.split('@')[0];
       const isOwnChat = (!!ownNumber && (chatNumber === ownNumber || alternateNumber === ownNumber)) || (msg.key.fromMe === true && remoteJid.endsWith('@lid'));
       const isDirectChat = remoteJid.endsWith('@s.whatsapp.net') || remoteJid.endsWith('@lid');
-      if (!msg.message || !isDirectChat || (msg.key.fromMe && !isOwnChat)) continue;
+      if (!msg.message || !isDirectChat) continue;
       const code = messageText(msg).trim().toUpperCase();
       if (!/^SS-[A-F0-9]{6}$/.test(code)) continue;
 
@@ -339,7 +350,7 @@ async function connect() {
         }
       }
 
-      console.log('[StickerSom] Código de figurinha recebido:', code, 'conversa:', remoteJid, 'fromMe:', !!msg.key.fromMe, 'selfChat:', isOwnChat);
+      console.log('[StickerSom] Código de figurinha recebido:', code, 'conversa:', remoteJid, 'fromMe:', !!msg.key.fromMe, 'selfChat:', isOwnChat, 'origem:', msg.key.remoteJidAlt || 'principal');
       let stage = 'consultar armazenamento';
       try {
         // Supabase é a fonte permanente. Nunca consumir o código nem apagar o registro após enviar.
