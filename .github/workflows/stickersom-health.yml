@@ -15,6 +15,11 @@ on:
         required: false
         type: boolean
         default: false
+      test_render_recovery:
+        description: "Teste real: suspender e retomar o serviço StickerSom"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,6 +41,27 @@ jobs:
           key: stickersom-health-${{ github.run_id }}
           restore-keys: |
             stickersom-health-
+
+      - name: Simular queda do Render (teste autorizado)
+        if: github.event_name == 'workflow_dispatch' && inputs.test_render_recovery
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: srv-dc4fr7vf3r2c73b8ljn0
+        shell: bash
+        run: |
+          if [ -z "$RENDER_API_KEY" ]; then
+            echo "::error::Secret RENDER_API_KEY não encontrado."
+            exit 1
+          fi
+          code="$(curl --connect-timeout 10 --max-time 25 --silent --output /dev/null --write-out "%{http_code}" \
+            -X POST -H "Authorization: Bearer $RENDER_API_KEY" -H "Accept: application/json" \
+            "https://api.render.com/v1/services/$RENDER_SERVICE_ID/suspend")"
+          if [ "$code" != "202" ]; then
+            echo "::error::Render não aceitou suspender o serviço (HTTP $code)."
+            exit 1
+          fi
+          echo "Render aceitou a suspensão. A próxima etapa detectará a indisponibilidade e acionará a retomada automática."
+          sleep 12
 
       - name: Verificar site e WhatsApp
         id: check
