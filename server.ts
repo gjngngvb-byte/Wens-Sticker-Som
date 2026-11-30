@@ -289,6 +289,11 @@ async function processDeliveryQueue() {
   if (deliveryWorkerRunning || !socket || !connectedPhone || !SUPABASE_SERVICE_KEY) return;
   deliveryWorkerRunning = true;
   try {
+    const staleBefore = new Date(Date.now() - 120000).toISOString();
+    await fetch(SUPABASE_URL + '/rest/v1/sticker_delivery_jobs?status=eq.processing&updated_at=lt.' + encodeURIComponent(staleBefore), {
+      method: 'PATCH', headers: { ...serviceHeaders(), 'content-type': 'application/json', prefer: 'return=minimal' },
+      body: JSON.stringify({ status: 'queued', next_attempt_at: new Date().toISOString(), updated_at: new Date().toISOString(), last_error: 'Recolocada na fila após reinício ou interrupção do processo.' })
+    });
     const now = new Date().toISOString();
     const lookup = await fetch(SUPABASE_URL + '/rest/v1/sticker_delivery_jobs?select=id,message_id,delivery_code,chat_jid,push_name,attempts&status=eq.queued&next_attempt_at=lte.' + encodeURIComponent(now) + '&order=created_at.asc&limit=5', { headers: serviceHeaders() });
     if (!lookup.ok) throw new Error('Falha ao consultar fila de entregas (' + lookup.status + ').');
