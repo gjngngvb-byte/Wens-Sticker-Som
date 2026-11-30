@@ -117,10 +117,13 @@ export type SoundStickerInput = {
 export async function sendSoundSticker(socket: WASocket, jid: string, input: SoundStickerInput): Promise<string> {
   if (!socket.user?.id) throw new Error('Socket ainda não autenticado.');
   const options = { upload: socket.waUploadToServer, mediaUploadTimeoutMs: 60_000 };
-  const visual = await prepareWAMessageMedia({ sticker: input.sticker, isAnimated: true, width: 512, height: 512 }, options);
-  const sound = await prepareWAMessageMedia({
-    audio: input.audio, mimetype: 'audio/ogg; codecs=opus', seconds: Math.max(1, Math.ceil(input.durationMs / 1000)),
-  }, options);
+  // As duas mídias são independentes: preparar em paralelo reduz a latência da entrega.
+  const [visual, sound] = await Promise.all([
+    prepareWAMessageMedia({ sticker: input.sticker, isAnimated: true, width: 512, height: 512 }, options),
+    prepareWAMessageMedia({
+      audio: input.audio, mimetype: 'audio/ogg; codecs=opus', seconds: Math.max(1, Math.ceil(input.durationMs / 1000)),
+    }, options)
+  ]);
   const audioMessage = sound.audioMessage;
   if (!visual.stickerMessage || !audioMessage?.mediaKey || !audioMessage.fileEncSha256)
     throw new Error('Falha ao preparar as mídias da figurinha.');
