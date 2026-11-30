@@ -432,18 +432,69 @@ async function connect() {
       const code = messageText(msg).trim().toUpperCase();
       if (!/^SS-[A-F0-9]{6}$/.test(code)) continue;
       const messageId = msg.key.id || randomUUID();
+      if (handledDeliveryMessages.has(messageId)) continue;
+      handledDeliveryMessages.set(messageId, Date.now());
+      if (handledDeliveryMessages.size > 2000) {
+        const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+        for (const [id, seenAt] of handledDeliveryMessages) if (seenAt < cutoff) handledDeliveryMessages.delete(id);
+        while (handledDeliveryMessages.size > 2000) handledDeliveryMessages.delete(handledDeliveryMessages.keys().next().value!);
+      }
+
+      // Caminho rápido: entregar diretamente ao receber a mensagem, sem passar primeiro pela fila.
+      let stage = 'consultar figurinha';
       try {
-        const response = await fetch(SUPABASE_URL + '/rest/v1/sticker_delivery_jobs?on_conflict=message_id', {
-          method: 'POST',
-          headers: { ...serviceHeaders(), 'content-type': 'application/json', prefer: 'resolution=ignore-duplicates,return=minimal' },
-          body: JSON.stringify({ message_id: messageId, delivery_code: code, chat_jid: remoteJid, push_name: msg.pushName || null })
-        });
-        if (!response.ok) throw new Error('Falha ao registrar entrega persistente (' + response.status + '): ' + (await response.text()).slice(0,300));
-        console.log('[StickerSom] Entrega registrada na fila persistente:', code, 'mensagem:', messageId);
-        void processDeliveryQueue();
+        let media = deliveryCache.get(code);
+        if (!media) {
+          const headers = { apikey: SUPABASE_KEY, authorization: 'Bearer ' + SUPABASE_KEY };
+          const lookup = await fetch(SUPABASE_URL + '/rest/v1/stickers?select=media_path,audio_path&delivery_code=eq.' + encodeURIComponent(code) + '&status=eq.active&limit=2', { headers });
+          if (!lookup.ok) throw new Error('Falha ao consultar figurinha salva (' + lookup.status + ').');
+          const rows = await lookup.json() as Array<{media_path:string;audio_path:string|null}>;
+          if (rows.length !== 1) throw new Error(rows.length ? 'Código duplicado no armazenamento.' : 'Código não encontrado ou figurinha indisponível.');
+          if (!rows[0].audio_path) throw new Error('O áudio desta figurinha não está registrado.');
+          stage = 'baixar arquivos';
+          const files = await Promise.all([
+            fetch(SUPABASE_URL + '/storage/v1/object/public/stickersom-media/' + rows[0].media_path),
+            fetch(SUPABASE_URL + '/storage/v1/object/public/stickersom-media/' + rows[0].audio_path)
+          ]);
+          if (!files[0].ok || !files[1].ok) throw new Error('Falha ao baixar mídia (figurinha: ' + files[0].status + ', áudio: ' + files[1].status + ').');
+          const buffers = await Promise.all([files[0].arrayBuffer(), files[1].arrayBuffer()]);
+          media = { sticker: Buffer.from(buffers[0]), audio: Buffer.from(buffers[1]) };
+          cacheDelivery(code, media.sticker, media.audio);
+        }
+
+        if (socket !== current || !connectedPhone) throw new Error('WhatsApp desconectado antes do envio.');
+        stage = 'enviar figurinha';
+        await sendSoundSticker(current, remoteJid, { sticker: media.sticker, audio: media.audio, durationMs: 10000 });
+        stage = 'enviar confirmação';
+        const displayName = (msg.pushName || 'amigo').replace(/[\\r\\n]/g, ' ').trim();
+        const indentMain = '\\u00A0'.repeat(6);
+        const indentCallout = '\\u00A0'.repeat(25);
+        const deliveryMessage = [
+          '*╭━━━━〔 ✦ Olá, @' + displayName + '! ✦ 〕━━━━╮*',
+          indentMain + '_🎶 Sua figurinha sonora chegou_',
+          indentCallout + '_🎁 Crie mais:_',
+          indentMain + 'https://stickersom.onrender.com',
+          '*╰────〔 ✦ Sticker Som ✦ 〕────╯*'
+        ].join('\\n');
+        await current.sendMessage(remoteJid, { text: deliveryMessage });
+        console.log('[StickerSom] Entrega imediata concluída. Código preservado para reutilização:', code, 'mensagem:', messageId);
       } catch (error) {
-        console.error('[StickerSom] Não consegui registrar a entrega na fila:', code, error);
-        void notifyTelegramDeliveryFailure(code, 'registrar na fila persistente', error);
+        console.error('[StickerSom] Falha no caminho imediato:', code, 'etapa:', stage, error);
+        // A fila persistente fica como plano B somente para falhas no envio direto.
+        try {
+          const response = await fetch(SUPABASE_URL + '/rest/v1/sticker_delivery_jobs?on_conflict=message_id', {
+            method: 'POST',
+            headers: { ...serviceHeaders(), 'content-type': 'application/json', prefer: 'resolution=ignore-duplicates,return=minimal' },
+            body: JSON.stringify({ message_id: messageId, delivery_code: code, chat_jid: remoteJid, push_name: msg.pushName || null, status: 'queued', attempts: 0, next_attempt_at: new Date().toISOString(), last_error: stage + ': ' + (error instanceof Error ? error.message : String(error)).slice(0, 600) })
+          });
+          if (!response.ok) throw new Error('Falha ao registrar tentativa de recuperação (' + response.status + '): ' + (await response.text()).slice(0,300));
+          console.log('[StickerSom] Entrega enviada para a fila de recuperação:', code, 'mensagem:', messageId);
+          void processDeliveryQueue();
+        } catch (queueError) {
+          console.error('[StickerSom] Não consegui registrar a recuperação da entrega:', code, queueError);
+          void notifyTelegramDeliveryFailure(code, stage + ' / registrar recuperação', queueError);
+        }
+        void notifyTelegramDeliveryFailure(code, stage, error);
       }
     }
   });;
