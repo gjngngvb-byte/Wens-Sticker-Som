@@ -331,14 +331,15 @@ async function processDeliveryQueue() {
         stage = 'enviar figurinha';
         await sendSoundSticker(activeSocket, job.chat_jid, { sticker: media.sticker, audio: media.audio, durationMs: 10000 });
         stage = 'enviar confirmação';
-        const displayName = (job.push_name || 'amigo').replace(/[\r\n]/g, ' ').trim();
+        const rawDisplayName = (job.push_name || 'amigo').replace(/[\r\n]/g, ' ').trim();
+        const displayName = rawDisplayName.toLocaleLowerCase('pt-BR') === 'we' ? 'Wen' : rawDisplayName;
         const indentMain = '\u00A0'.repeat(6);
         const indentCallout = '\u00A0'.repeat(25);
         const deliveryMessage = [
           '*╭━━━━〔 ✦ Olá, @' + displayName + '! ✦ 〕━━━━╮*',
-          indentMain + '_🎶 Sua figurinha sonora chegou_',
-          indentCallout + '_🎁 Crie mais:_',
-          indentMain + 'https://stickersom.onrender.com',
+          indentMain + '🎶 _Sua figurinha sonora chegou_',
+          indentCallout + '🎁 _Crie mais:_',
+          indentMain + '_https://stickersom.onrender.com_',
           '*╰────〔 ✦ Sticker Som ✦ 〕────╯*'
         ].join('\n');
         await activeSocket.sendMessage(job.chat_jid, { text: deliveryMessage });
@@ -485,16 +486,17 @@ async function connect() {
         stage = 'enviar figurinha';
         await sendSoundSticker(current, remoteJid, { sticker: media.sticker, audio: media.audio, durationMs: 10000 });
         stage = 'enviar confirmação';
-        const displayName = (msg.pushName || 'amigo').replace(/[\\r\\n]/g, ' ').trim();
-        const indentMain = '\\u00A0'.repeat(6);
-        const indentCallout = '\\u00A0'.repeat(25);
+        const rawDisplayName = (msg.pushName || 'amigo').replace(/[\r\n]/g, ' ').trim();
+        const displayName = rawDisplayName.toLocaleLowerCase('pt-BR') === 'we' ? 'Wen' : rawDisplayName;
+        const indentMain = '\u00A0'.repeat(6);
+        const indentCallout = '\u00A0'.repeat(25);
         const deliveryMessage = [
           '*╭━━━━〔 ✦ Olá, @' + displayName + '! ✦ 〕━━━━╮*',
-          indentMain + '_🎶 Sua figurinha sonora chegou_',
-          indentCallout + '_🎁 Crie mais:_',
-          indentMain + 'https://stickersom.onrender.com',
+          indentMain + '🎶 _Sua figurinha sonora chegou_',
+          indentCallout + '🎁 _Crie mais:_',
+          indentMain + '_https://stickersom.onrender.com_',
           '*╰────〔 ✦ Sticker Som ✦ 〕────╯*'
-        ].join('\\n');
+        ].join('\n');
         await current.sendMessage(remoteJid, { text: deliveryMessage });
         console.log('[StickerSom] Entrega imediata concluída. Código preservado para reutilização:', code, 'mensagem:', messageId);
       } catch (error) {
