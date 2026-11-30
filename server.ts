@@ -186,6 +186,38 @@ async function notifyTelegramConnection(connected: boolean) {
     console.error('[StickerSom] Falha ao enviar alerta imediato ao Telegram:', error);
   }
 }
+const deliveryAlertLast = new Map<string, number>();
+const handledDeliveryMessages = new Map<string, number>();
+async function notifyTelegramDeliveryFailure(code: string, stage: string, error: unknown) {
+  const token = process.env.TELEGRAM_BOT_TOKEN || '';
+  const chatId = process.env.TELEGRAM_CHAT_ID || '';
+  if (!token || !chatId) {
+    console.warn('[StickerSom] Falha de entrega sem alerta: configure TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID no Render.');
+    return;
+  }
+  const key = code + ':' + stage;
+  const now = Date.now();
+  const last = deliveryAlertLast.get(key) || 0;
+  if (now - last < 60_000) return;
+  deliveryAlertLast.set(key, now);
+  const detail = error instanceof Error ? error.message : String(error || 'Erro desconhecido');
+  const text = [
+    '🚨 StickerSom: falha na entrega de figurinha',
+    'Código: ' + code,
+    'Etapa: ' + stage,
+    'Motivo: ' + detail.slice(0, 500)
+  ].join('\n');
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, text })
+    });
+    if (!response.ok) throw new Error(`Telegram respondeu ${response.status}`);
+  } catch (telegramError) {
+    console.error('[StickerSom] Não consegui enviar alerta de falha ao Telegram:', telegramError);
+  }
+}
 function adminSignature(payload: string) { return createHmac('sha256', ADMIN_SESSION_SECRET).update(payload).digest('hex'); }
 function adminCookieToken() { const payload = String(Date.now() + 12 * 60 * 60 * 1000); return payload + '.' + adminSignature(payload); }
 function isAdmin(req: import('node:http').IncomingMessage) {
@@ -282,9 +314,7 @@ async function connect() {
     }
   });
   current.ev.on('messages.upsert', async ({ messages, type }) => {
-    // Registra os metadados de entrega para diagnosticar mensagens que não chegam ao fluxo.
     console.log('[StickerSom] Evento messages.upsert:', type, messages.map(m => ({ jid: m.key.remoteJid, alt: m.key.remoteJidAlt, fromMe: m.key.fromMe, text: messageText(m).slice(0, 24) })));
-    // Mensagens enviadas pelo próprio aparelho podem chegar como append; mensagens recebidas como notify.
     if (type !== 'notify' && type !== 'append') return;
     for (const msg of messages) {
       const remoteJid = msg.key.remoteJid || '';
@@ -293,31 +323,53 @@ async function connect() {
       const alternateNumber = msg.key.remoteJidAlt?.split(':')[0]?.split('@')[0];
       const isOwnChat = (!!ownNumber && (chatNumber === ownNumber || alternateNumber === ownNumber)) || (msg.key.fromMe === true && remoteJid.endsWith('@lid'));
       const isDirectChat = remoteJid.endsWith('@s.whatsapp.net') || remoteJid.endsWith('@lid');
-      // Aceita PN e LID no chat consigo mesmo, sem processar mensagens enviadas a terceiros.
       if (!msg.message || !isDirectChat || (msg.key.fromMe && !isOwnChat)) continue;
       const code = messageText(msg).trim().toUpperCase();
       if (!/^SS-[A-F0-9]{6}$/.test(code)) continue;
-      console.log('[StickerSom] Código de figurinha recebido na conversa:', remoteJid, 'selfChat:', isOwnChat);
-      cleanExpired();
-      let item = pending.get(code);
-      try {
-        if (item) {
-          await sendSoundSticker(current, msg.key.remoteJid, { sticker: item.sticker, audio: item.audio, durationMs: item.durationMs });
-          pending.delete(code);
-        } else {
-          const headers = { apikey: SUPABASE_KEY, authorization: `Bearer ${SUPABASE_KEY}` };
-          const lookup = await fetch(`${SUPABASE_URL}/rest/v1/stickers?select=media_path,audio_path&delivery_code=eq.${encodeURIComponent(code)}&status=eq.active&limit=2`, { headers });
-          if (!lookup.ok) throw new Error(`Falha ao consultar figurinha salva (${lookup.status}).`);
-          const rows = await lookup.json() as Array<{media_path:string;audio_path:string}>;
-          if (rows.length !== 1) throw new Error(rows.length ? 'Código duplicado no armazenamento. Avise o administrador.' : 'Figurinha salva não encontrada.');
-          const row = rows[0];
-          const [visual, audio] = await Promise.all([
-            fetch(`${SUPABASE_URL}/storage/v1/object/public/stickersom-media/${row.media_path}`),
-            fetch(`${SUPABASE_URL}/storage/v1/object/public/stickersom-media/${row.audio_path}`)
-          ]);
-          if (!visual.ok || !audio.ok) throw new Error('Não consegui baixar a mídia.');
-          await sendSoundSticker(current, msg.key.remoteJid, { sticker: Buffer.from(await visual.arrayBuffer()), audio: Buffer.from(await audio.arrayBuffer()), durationMs: 10000 });
+
+      // Deduplica somente o mesmo evento do WhatsApp. O código continua reutilizável em novas mensagens.
+      const messageId = msg.key.id || '';
+      if (messageId && handledDeliveryMessages.has(messageId)) continue;
+      if (messageId) {
+        handledDeliveryMessages.set(messageId, Date.now());
+        if (handledDeliveryMessages.size > 1000) {
+          const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+          for (const [id, seenAt] of handledDeliveryMessages) if (seenAt < cutoff) handledDeliveryMessages.delete(id);
+          while (handledDeliveryMessages.size > 1000) handledDeliveryMessages.delete(handledDeliveryMessages.keys().next().value!);
         }
+      }
+
+      console.log('[StickerSom] Código de figurinha recebido:', code, 'conversa:', remoteJid, 'fromMe:', !!msg.key.fromMe, 'selfChat:', isOwnChat);
+      let stage = 'consultar armazenamento';
+      try {
+        // Supabase é a fonte permanente. Nunca consumir o código nem apagar o registro após enviar.
+        const headers = { apikey: SUPABASE_KEY, authorization: `Bearer ${SUPABASE_KEY}` };
+        const lookup = await fetch(`${SUPABASE_URL}/rest/v1/stickers?select=media_path,audio_path&delivery_code=eq.${encodeURIComponent(code)}&status=eq.active&limit=2`, { headers });
+        if (!lookup.ok) throw new Error(`Falha ao consultar figurinha salva (${lookup.status}).`);
+        const rows = await lookup.json() as Array<{media_path:string;audio_path:string|null}>;
+        if (rows.length !== 1) throw new Error(rows.length ? 'Código duplicado no armazenamento.' : 'Código não encontrado ou figurinha indisponível.');
+        const row = rows[0];
+        if (!row.audio_path) throw new Error('O arquivo de áudio desta figurinha não está registrado.');
+
+        stage = 'baixar arquivos';
+        const [visual, audio] = await Promise.all([
+          fetch(`${SUPABASE_URL}/storage/v1/object/public/stickersom-media/${row.media_path}`),
+          fetch(`${SUPABASE_URL}/storage/v1/object/public/stickersom-media/${row.audio_path}`)
+        ]);
+        if (!visual.ok || !audio.ok) throw new Error(`Falha ao baixar mídia (figurinha: ${visual.status}, áudio: ${audio.status}).`);
+        const [stickerBuffer, audioBuffer] = await Promise.all([
+          visual.arrayBuffer(),
+          audio.arrayBuffer()
+        ]);
+
+        stage = 'enviar figurinha';
+        await sendSoundSticker(current, remoteJid, {
+          sticker: Buffer.from(stickerBuffer),
+          audio: Buffer.from(audioBuffer),
+          durationMs: 10000
+        });
+
+        stage = 'enviar confirmação';
         const displayName = (msg.pushName || 'amigo').replace(/[\r\n]/g, ' ').trim();
         const indentMain = '\u00A0'.repeat(6);
         const indentCallout = '\u00A0'.repeat(25);
@@ -328,13 +380,20 @@ async function connect() {
           `${indentMain}https://stickersom.onrender.com`,
           '*╰────〔 ✦ Sticker Som ✦ 〕────╯*'
         ].join('\n');
-        await current.sendMessage(msg.key.remoteJid, { text: deliveryMessage });
+        await current.sendMessage(remoteJid, { text: deliveryMessage });
+        console.log('[StickerSom] Entrega concluída. Código preservado para reutilização:', code);
       } catch (error) {
-        console.error('[StickerSom] Falha no envio:', error);
-        await current.sendMessage(msg.key.remoteJid, { text: 'Não consegui entregar essa figurinha agora. Tente gerar outra pelo site.' });
+        console.error('[StickerSom] Falha no envio da figurinha', code, 'na etapa', stage, error);
+        void notifyTelegramDeliveryFailure(code, stage, error);
+        try {
+          await current.sendMessage(remoteJid, { text: 'Não consegui entregar essa figurinha agora. O problema foi registrado para análise. Tente novamente em instantes.' });
+        } catch (replyError) {
+          console.error('[StickerSom] Também não consegui enviar a mensagem de erro pelo WhatsApp:', replyError);
+          void notifyTelegramDeliveryFailure(code, 'avisar no WhatsApp', replyError);
+        }
       }
     }
-  });
+  });;
 }
 
 const server = createServer(async (req, res) => {
