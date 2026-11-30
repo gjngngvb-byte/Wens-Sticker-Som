@@ -172,6 +172,31 @@ let resettingSession = false;
 let resetInProgress = false;
 const rate = new Map<string, { count: number; reset: number }>();
 
+async function sendTelegramWithRetry(token: string, chatId: string, message: string) {
+  const delays = [1000, 3000];
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ chat_id: chatId, text: message }),
+        signal: AbortSignal.timeout(12000)
+      });
+      if (!response.ok) {
+        throw new Error(`Telegram respondeu ${response.status}: ${(await response.text()).slice(0, 300)}`);
+      }
+      return;
+    } catch (error) {
+      lastError = error;
+      if (attempt < delays.length) {
+        await new Promise(resolve => setTimeout(resolve, delays[attempt]));
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
 async function notifyTelegramConnection(connected: boolean) {
   const token = process.env.TELEGRAM_BOT_TOKEN || '';
   const chatId = process.env.TELEGRAM_CHAT_ID || '';
@@ -183,14 +208,9 @@ async function notifyTelegramConnection(connected: boolean) {
     ? '✅ StickerSom: WhatsApp conectado! A conexão está ativa.'
     : '⚠️ StickerSom: WhatsApp desconectado. Verifique a conexão.';
   try {
-    const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, text })
-    });
-    if (!response.ok) throw new Error(`Telegram respondeu ${response.status}: ${(await response.text()).slice(0, 300)}`);
+    await sendTelegramWithRetry(token, chatId, text);
   } catch (error) {
-    console.error('[StickerSom] Falha ao enviar alerta imediato ao Telegram:', error);
+    console.error('[StickerSom] Falha ao enviar alerta imediato ao Telegram após 3 tentativas:', error);
   }
 }
 const deliveryAlertLast = new Map<string, number>();
@@ -215,14 +235,9 @@ async function notifyTelegramDeliveryFailure(code: string, stage: string, error:
     'Motivo: ' + detail.slice(0, 500)
   ].join('\n');
   try {
-    const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, text })
-    });
-    if (!response.ok) throw new Error(`Telegram respondeu ${response.status}`);
+    await sendTelegramWithRetry(token, chatId, text);
   } catch (telegramError) {
-    console.error('[StickerSom] Não consegui enviar alerta de falha ao Telegram:', telegramError);
+    console.error('[StickerSom] Não consegui enviar alerta de falha ao Telegram após 3 tentativas:', telegramError);
   }
 }
 function adminSignature(payload: string) { return createHmac('sha256', ADMIN_SESSION_SECRET).update(payload).digest('hex'); }
