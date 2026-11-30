@@ -431,6 +431,25 @@ async function connect() {
       if (!msg.message || !isDirectChat) continue;
       const code = messageText(msg).trim().toUpperCase();
       if (!/^SS-[A-F0-9]{6}$/.test(code)) continue;
+      // Marco o instante em que o servidor reconhece o código recebido pelo WhatsApp.
+      const codeReceivedAtMs = Date.now();
+      const codeReceivedAt = new Date(codeReceivedAtMs).toISOString();
+      const rawMessageTimestamp: any = msg.messageTimestamp;
+      const whatsappTimestampSeconds = typeof rawMessageTimestamp?.toNumber === 'function'
+        ? rawMessageTimestamp.toNumber()
+        : Number(rawMessageTimestamp);
+      const whatsappSentAt = Number.isFinite(whatsappTimestampSeconds) && whatsappTimestampSeconds > 0
+        ? new Date(whatsappTimestampSeconds * 1000).toISOString()
+        : null;
+      console.log('[StickerSom] CODE_RECEIVED', JSON.stringify({
+        code,
+        receivedAt: codeReceivedAt,
+        receivedAtMs: codeReceivedAtMs,
+        whatsappSentAt,
+        delayFromWhatsAppMs: whatsappSentAt ? codeReceivedAtMs - whatsappTimestampSeconds * 1000 : null,
+        messageId: msg.key.id || null,
+        jid: remoteJid
+      }));
       const messageId = msg.key.id || randomUUID();
       if (handledDeliveryMessages.has(messageId)) continue;
       handledDeliveryMessages.set(messageId, Date.now());
