@@ -79,7 +79,7 @@ jobs:
             echo "::error::Configure TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID nos Secrets do GitHub."
             exit 1
           fi
-          curl --fail --silent --show-error --max-time 20 \
+          curl --retry 3 --retry-all-errors --retry-delay 2 --connect-timeout 10 --max-time 20 --fail --silent --show-error \
             -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
             --data-urlencode "text=🧪 Teste do StickerSom: as notificações do Telegram estão funcionando!"
@@ -113,7 +113,7 @@ jobs:
             message="🚨 ALERTA STICKERSOM: o site parece estar fora do ar ou não respondeu ao teste."
           fi
 
-          curl --fail --silent --show-error --max-time 20 \
+          curl --retry 3 --retry-all-errors --retry-delay 2 --connect-timeout 10 --max-time 20 --fail --silent --show-error \
             -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
             --data-urlencode "text=${message}"
