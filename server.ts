@@ -257,7 +257,7 @@ function messageText(m: WAMessage): string {
     if (!nested) break;
     c = nested;
   }
-  return String(c?.conversation || c?.extendedTextMessage?.text || c?.imageMessage?.caption || c?.videoMessage?.caption || '').replace(/[\\u200e\\u200f\\u202a-\\u202e]/g, '').trim();
+  return String(c?.conversation || c?.extendedTextMessage?.text || c?.imageMessage?.caption || c?.videoMessage?.caption || '').replace(/[\u200e\u200f\u202a-\u202e]/g, '').trim();
 }
 function cleanExpired() {
   const now = Date.now();
