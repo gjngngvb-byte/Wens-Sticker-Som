@@ -534,14 +534,33 @@ const server = createServer(async (req, res) => {
       if(!/^[0-9a-f-]{36}$/i.test(id)) return json(res,400,{error:'Solicitação inválida.'}); const r=await fetch(SUPABASE_URL+'/rest/v1/sticker_delete_requests?id=eq.'+encodeURIComponent(id),{method:'PATCH',headers:{...serviceHeaders(),'content-type':'application/json'},body:JSON.stringify({status:'rejected',resolved_at:new Date().toISOString()})}); if(!r.ok) throw new Error('Não consegui recusar a solicitação.'); return json(res,200,{ok:true});
     }
     if (req.method === 'POST' && url.pathname === '/api/send-created') {
-      if (!socket || !connectedPhone) return json(res,409,{error:'Conecte o WhatsApp antes de enviar.'});
+      const activeSocket = socket;
+      const targetPhone = connectedPhone;
+      if (!activeSocket || !targetPhone) return json(res,409,{error:'Conecte o WhatsApp do StickerSom antes de enviar.'});
       let body=''; for await(const chunk of req) body+=chunk.toString();
-      let code=''; try{code=String(JSON.parse(body).code||'').toUpperCase();}catch{}
-      const item=pending.get(code);
-      if(!item)return json(res,404,{error:'Esta criação não está mais na fila de envio. Ela continua salva na galeria.'});
-      await sendSoundSticker(socket,`${connectedPhone}@s.whatsapp.net`,{sticker:item.sticker,audio:item.audio,durationMs:item.durationMs});
-      pending.delete(code);
-      return json(res,200,{ok:true});
+      let code=''; try{code=String(JSON.parse(body).code||'').trim().toUpperCase();}catch{}
+      if (!/^SS-[A-F0-9]{6}$/.test(code)) return json(res,400,{error:'Código de figurinha inválido.'});
+      let media = deliveryCache.get(code);
+      if (!media) {
+        const headers={apikey:SUPABASE_KEY,authorization:'Bearer '+SUPABASE_KEY};
+        const lookup=await fetch(SUPABASE_URL+'/rest/v1/stickers?select=media_path,audio_path&delivery_code=eq.'+encodeURIComponent(code)+'&status=eq.active&limit=2',{headers});
+        if(!lookup.ok) throw new Error('Não consegui consultar a figurinha salva.');
+        const rows=await lookup.json() as Array<{media_path:string;audio_path:string|null}>;
+        if(rows.length!==1) return json(res,404,{error:'Figurinha não encontrada ou indisponível.'});
+        if(!rows[0].audio_path) return json(res,404,{error:'O áudio desta figurinha não está disponível.'});
+        const [visual,audio]=await Promise.all([
+          fetch(SUPABASE_URL+'/storage/v1/object/public/stickersom-media/'+rows[0].media_path),
+          fetch(SUPABASE_URL+'/storage/v1/object/public/stickersom-media/'+rows[0].audio_path)
+        ]);
+        if(!visual.ok||!audio.ok) throw new Error('Não consegui carregar a mídia salva.');
+        const [stickerBytes,audioBytes]=await Promise.all([visual.arrayBuffer(),audio.arrayBuffer()]);
+        media={sticker:Buffer.from(stickerBytes),audio:Buffer.from(audioBytes)};
+        cacheDelivery(code,media.sticker,media.audio);
+      }
+      console.log('[StickerSom] Envio direto solicitado pelo site:',code,'para',targetPhone);
+      await sendSoundSticker(activeSocket,`${targetPhone}@s.whatsapp.net`,{sticker:media.sticker,audio:media.audio,durationMs:10000});
+      console.log('[StickerSom] Envio direto concluído:',code);
+      return json(res,200,{ok:true,code});
     }
     if (req.method === 'POST' && url.pathname === '/api/send-sticker') {
       if (!socket || !connectedPhone) return json(res,409,{error:'Conecte o WhatsApp antes de enviar.'});
