@@ -22,7 +22,7 @@ concurrency:
 jobs:
   check-site:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       - name: Recuperar estado anterior
         uses: actions/cache/restore@v4
@@ -68,6 +68,63 @@ jobs:
           echo "detail=$detail" >> "$GITHUB_OUTPUT"
           echo "Estado atual: $status | anterior: $previous"
 
+      - name: Tentar recuperar o Render automaticamente
+        id: recovery
+        if: steps.check.outputs.status == 'site_down' || steps.check.outputs.status == 'server_error'
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: srv-dc4fr7vf3r2c73b8ljn0
+          STICKERSOM_URL: https://stickersom.onrender.com
+        shell: bash
+        run: |
+          echo "result=not_configured" >> "$GITHUB_OUTPUT"
+          if [ -z "$RENDER_API_KEY" ]; then
+            echo "::warning::Configure o Secret RENDER_API_KEY para permitir recuperação automática pelo Render API."
+            exit 0
+          fi
+
+          api="https://api.render.com/v1/services/$RENDER_SERVICE_ID"
+          headers=(-H "Authorization: Bearer $RENDER_API_KEY" -H "Accept: application/json")
+
+          if ! service_json="$(curl --connect-timeout 10 --max-time 25 --fail --silent --show-error "${headers[@]}" "$api")"; then
+            echo "::error::Não consegui consultar o serviço no Render API."
+            echo "result=api_error" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          suspended="$(printf '%s' "$service_json" | jq -r '.suspended // "unknown"')"
+          if [ "$suspended" = "suspended" ]; then
+            echo "Serviço suspenso. Solicitando retomada."
+            if ! curl --connect-timeout 10 --max-time 25 --fail --silent --show-error -X POST "${headers[@]}" "$api/resume"; then
+              echo "::error::O Render recusou a solicitação de retomada."
+              echo "result=resume_failed" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            action="retomada"
+          else
+            echo "Serviço não consta como suspenso. Solicitando reinicialização após falha persistente."
+            if ! curl --connect-timeout 10 --max-time 25 --fail --silent --show-error -X POST "${headers[@]}" "$api/restart"; then
+              echo "::error::O Render recusou a solicitação de reinicialização."
+              echo "result=restart_failed" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            action="reinicialização"
+          fi
+
+          for attempt in {1..8}; do
+            sleep 15
+            if curl --connect-timeout 8 --max-time 15 --fail --silent "$STICKERSOM_URL/health" -o recovered-health.json 2>/dev/null &&
+              node -e 'const h=require("./recovered-health.json"); process.exit(h && h.ok === true ? 0 : 1)' 2>/dev/null; then
+              echo "result=recovered" >> "$GITHUB_OUTPUT"
+              echo "O site voltou a responder após a $action."
+              exit 0
+            fi
+            echo "Aguardando recuperação ($attempt/8)..."
+          done
+
+          echo "result=failed" >> "$GITHUB_OUTPUT"
+          echo "::error::O serviço ainda não respondeu após a tentativa de recuperação."
+
       - name: Testar envio ao Telegram
         if: github.event_name == 'workflow_dispatch' && inputs.test_telegram
         env:
@@ -85,13 +142,14 @@ jobs:
             --data-urlencode "text=🧪 Teste do StickerSom: as notificações do Telegram estão funcionando!"
 
       - name: Enviar alerta ao Telegram
-        if: steps.check.outputs.status != steps.check.outputs.previous
+        if: steps.check.outputs.status != steps.check.outputs.previous || steps.recovery.outputs.result == 'recovered'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           CURRENT_STATUS: ${{ steps.check.outputs.status }}
           PREVIOUS_STATUS: ${{ steps.check.outputs.previous }}
           DETAIL: ${{ steps.check.outputs.detail }}
+          RECOVERY_RESULT: ${{ steps.recovery.outputs.result }}
         shell: bash
         run: |
           if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
@@ -99,7 +157,9 @@ jobs:
             exit 0
           fi
 
-          if [ "$CURRENT_STATUS" = "healthy" ]; then
+          if [ "$RECOVERY_RESULT" = "recovered" ]; then
+            message="✅ StickerSom foi recuperado automaticamente! O monitor detectou a falha e solicitou a retomada/reinicialização do Render."
+          elif [ "$CURRENT_STATUS" = "healthy" ]; then
             if [ "$PREVIOUS_STATUS" = "unknown" ]; then
               echo "Primeira verificação saudável. Nenhum alerta de recuperação necessário."
               exit 0
@@ -117,6 +177,11 @@ jobs:
             -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
             --data-urlencode "text=${message}"
+
+      - name: Atualizar estado após recuperação
+        if: steps.recovery.outputs.result == 'recovered'
+        shell: bash
+        run: echo "healthy" > .health-state/status
 
       - name: Salvar estado para evitar alertas repetidos
         if: always()
