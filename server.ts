@@ -3,7 +3,7 @@ import { readFile, mkdir, rm, readdir, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import { randomBytes, randomUUID, createHmac, timingSafeEqual, createHash, createCipheriv, createDecipheriv } from 'node:crypto';
-import makeWASocket, { DisconnectReason, useMultiFileAuthState, type WAMessage } from '@whiskeysockets/baileys';
+import makeWASocket, { DisconnectReason, fetchLatestWaWebVersion, useMultiFileAuthState, type WAMessage } from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
 import pino from 'pino';
 import { createAnimatedSticker, createImageSoundSticker, createAudioTrack, getAudioDuration, MAX_INPUT_BYTES } from './src/convert.js';
@@ -434,8 +434,11 @@ async function connectInternal(generation: number) {
   (state.keys as any).set = async (data: any) => queueAuthPersistence(() => originalKeysSet(data));
   if (!restored) await queueAuthPersistence(async () => {});
   if (!isCurrent()) return;
-  console.log('[StickerSom] Estado de autenticação carregado. Abrindo socket do WhatsApp.');
-  const current = makeWASocket({ auth: state, logger, printQRInTerminal: false, markOnlineOnConnect: false, syncFullHistory: false });
+  console.log('[StickerSom] Estado de autenticação carregado. Consultando a versão atual do WhatsApp Web.');
+  const waWebVersion = await fetchLatestWaWebVersion();
+  const socketVersion = waWebVersion.isLatest ? waWebVersion.version : undefined;
+  console.log('[StickerSom] Versão do WhatsApp Web selecionada:', socketVersion ? socketVersion.join('.') : 'padrão interno do Baileys', '| consulta atualizada:', waWebVersion.isLatest);
+  const current = makeWASocket({ ...(socketVersion ? { version: socketVersion } : {}), auth: state, logger, printQRInTerminal: false, markOnlineOnConnect: false, syncFullHistory: false });
   socket = current;
   pairingRegistered = !!state.creds.registered;
   current.ev.on('creds.update', () => {
@@ -492,7 +495,7 @@ async function connectInternal(generation: number) {
           pairingError = error instanceof Error ? error.message : String(error);
           console.error('[StickerSom] Falha ao reconectar WhatsApp:', error);
         });
-      }, status === DisconnectReason.restartRequired ? 500 : 3000);
+      }, status === DisconnectReason.restartRequired ? 500 : status === 405 ? 30000 : 5000);
     }
   });
   current.ev.on('messages.upsert', async ({ messages, type }) => {
