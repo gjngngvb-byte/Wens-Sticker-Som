@@ -171,6 +171,8 @@ let reconnectTimer: NodeJS.Timeout | undefined;
 let resettingSession = false;
 let connectPromise: Promise<void> | undefined;
 let socketGeneration = 0;
+// Incrementado apenas quando o administrador apaga a sessão. Reconexões automáticas não cancelam pedidos de pareamento.
+let sessionResetGeneration = 0;
 let pairingError = '';
 let resetInProgress = false;
 const rate = new Map<string, { count: number; reset: number }>();
@@ -819,6 +821,7 @@ if(!false) waitForConnection();
       if (resetInProgress) return json(res, 409, { error: 'A limpeza da sessão já está em andamento.' });
       resetInProgress = true;
       resettingSession = true;
+      sessionResetGeneration++;
       socketGeneration++;
       clearTimeout(reconnectTimer);
       reconnectTimer = undefined;
@@ -889,33 +892,64 @@ if(!false) waitForConnection();
       if (!/^\d{10,15}$/.test(phone)) return json(res, 400, { error: 'Informe o número com código do país, somente números.' });
       if (Date.now() - lastPairingRequest < 60_000) return json(res, 429, { error: 'Aguarde 1 minuto antes de solicitar outro código.' });
 
-      // Cada pedido pertence à geração atual do socket. Um reset invalida
-      // imediatamente qualquer tentativa que ainda esteja aguardando resposta.
-      const attemptGeneration = socketGeneration;
-      // O Baileys emite o QR quando o socket está pronto para parear.
-      const deadline = Date.now() + 20000;
-      while ((!socket || !pairingReady) && Date.now() < deadline) {
+      // A tentativa pertence à sessão manual, não à geração do socket.
+      // Reconexões automáticas podem trocar o socket sem invalidar o pedido do usuário.
+      const attemptResetGeneration = sessionResetGeneration;
+      const deadline = Date.now() + 45000;
+      let lastSocketError = '';
+
+      while (Date.now() < deadline) {
+        if (attemptResetGeneration !== sessionResetGeneration || resettingSession) {
+          return json(res, 409, { error: 'Esta tentativa foi cancelada porque a sessão foi reiniciada. Gere um novo código.' });
+        }
+
+        const activeSocket = socket;
+        const activeSocketGeneration = socketGeneration;
+
+        if (activeSocket && pairingReady && !pairingRegistered && !connectedPhone) {
+          try {
+            const code = await activeSocket.requestPairingCode(phone);
+
+            if (attemptResetGeneration !== sessionResetGeneration || resettingSession) {
+              return json(res, 409, { error: 'Esta tentativa foi cancelada porque a sessão foi reiniciada. Gere um novo código.' });
+            }
+
+            // Se o socket caiu durante a solicitação, não devolva um código ligado
+            // a uma conexão morta. Aguarde o socket novo e gere outro.
+            if (socket !== activeSocket || socketGeneration !== activeSocketGeneration || connectionState === 'close') {
+              lastSocketError = 'A conexão do WhatsApp foi renovada durante a geração do código.';
+              await new Promise(resolve => setTimeout(resolve, 300));
+              continue;
+            }
+
+            lastPairingRequest = Date.now();
+            console.log('[StickerSom] Código de pareamento gerado com sucesso para a sessão atual.');
+            return json(res, 200, { ok: true, code });
+          } catch (error) {
+            if (attemptResetGeneration !== sessionResetGeneration || resettingSession) {
+              return json(res, 409, { error: 'Esta tentativa foi cancelada porque a sessão foi reiniciada. Gere um novo código.' });
+            }
+            if (socket !== activeSocket || socketGeneration !== activeSocketGeneration || connectionState === 'close') {
+              lastSocketError = error instanceof Error ? error.message : String(error);
+              console.warn('[StickerSom] Socket mudou durante o pareamento; aguardando reconexão:', lastSocketError);
+              await new Promise(resolve => setTimeout(resolve, 300));
+              continue;
+            }
+            console.error('[StickerSom] Falha ao gerar código de pareamento:', error);
+            return json(res, 500, { error: 'O WhatsApp recusou a geração do código. Atualize a página e tente novamente.' });
+          }
+        }
+
         await new Promise(resolve => setTimeout(resolve, 250));
       }
-      if (attemptGeneration !== socketGeneration || resettingSession) {
+
+      if (attemptResetGeneration !== sessionResetGeneration || resettingSession) {
         return json(res, 409, { error: 'Esta tentativa foi cancelada porque a sessão foi reiniciada. Gere um novo código.' });
       }
-      const activeSocket = socket;
-      if (!activeSocket || !pairingReady || pairingRegistered || connectedPhone) {
-        const detail = pairingError ? ' Detalhe: ' + pairingError : '';
-        return json(res, 503, { error: 'O WhatsApp ainda está iniciando uma nova tentativa de pareamento. Aguarde alguns segundos e tente gerar o código novamente.' + detail });
-      }
-      try {
-        const code = await activeSocket.requestPairingCode(phone);
-        if (attemptGeneration !== socketGeneration || resettingSession || socket !== activeSocket) {
-          return json(res, 409, { error: 'O código anterior foi cancelado pelo reinício da sessão. Gere um novo código.' });
-        }
-        lastPairingRequest = Date.now();
-        return json(res, 200, { ok: true, code });
-      } catch (error) {
-        console.error('[StickerSom] Falha ao gerar código de pareamento:', error);
-        return json(res, 500, { error: 'O WhatsApp recusou a geração do código. Atualize a página e tente novamente.' });
-      }
+      const detail = pairingError || lastSocketError;
+      return json(res, 503, {
+        error: 'O WhatsApp ainda está preparando a conexão para gerar o código. Aguarde alguns segundos e tente novamente.' + (detail ? ' Detalhe: ' + detail : '')
+      });
     }
     if (req.method === 'POST' && url.pathname === '/api/create') {
       const ip = req.socket.remoteAddress || 'unknown';
