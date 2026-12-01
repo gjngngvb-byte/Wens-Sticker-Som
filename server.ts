@@ -169,6 +169,9 @@ let pairingReady = false;
 let lastPairingRequest = 0;
 let reconnectTimer: NodeJS.Timeout | undefined;
 let resettingSession = false;
+let connectPromise: Promise<void> | undefined;
+let socketGeneration = 0;
+let pairingError = '';
 let resetInProgress = false;
 const rate = new Map<string, { count: number; reset: number }>();
 
@@ -389,28 +392,58 @@ async function processDeliveryQueue() {
 }
 setInterval(() => { void processDeliveryQueue(); }, 5000);
 
-async function connect() {
+function connect(): Promise<void> {
+  if (resettingSession) return Promise.resolve();
+  if (connectPromise) return connectPromise;
+  if (socket && connectionState !== 'close') return Promise.resolve();
+  const generation = ++socketGeneration;
+  connectionState = 'connecting';
+  pairingReady = false;
+  pairingError = '';
+  const task = connectInternal(generation).finally(() => {
+    if (connectPromise === task) connectPromise = undefined;
+  });
+  connectPromise = task;
+  return task;
+}
+
+async function connectInternal(generation: number) {
+  const isCurrent = () => generation === socketGeneration && !resettingSession;
   await mkdir(AUTH_DIR, { recursive: true });
   let restored = false;
   if (!authInitialized) {
     restored = await restoreAuthSnapshot();
     authInitialized = true;
   }
+  if (!isCurrent()) return;
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+  if (!isCurrent()) return;
   const originalKeysSet = state.keys.set.bind(state.keys);
   (state.keys as any).set = async (data: any) => queueAuthPersistence(() => originalKeysSet(data));
   if (!restored) await queueAuthPersistence(async () => {});
+  if (!isCurrent()) return;
   const current = makeWASocket({ auth: state, logger, printQRInTerminal: false, markOnlineOnConnect: false, syncFullHistory: false });
   socket = current;
   pairingRegistered = !!state.creds.registered;
   current.ev.on('creds.update', () => {
+    if (!isCurrent() || socket !== current) return;
     void queueAuthPersistence(saveCreds).catch(error => console.error('[StickerSom] Falha ao salvar a sessão protegida:', error));
   });
   current.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+    if (!isCurrent() || socket !== current) return;
     if (qr) {
-      pairingReady = true;
-      qrDataUrl = await QRCode.toDataURL(qr, { width: 320, margin: 2 });
-      console.log('[StickerSom] Novo QR Code de pareamento disponível.');
+      pairingReady = false;
+      pairingError = '';
+      try {
+        const image = await QRCode.toDataURL(qr, { width: 320, margin: 2 });
+        if (!isCurrent() || socket !== current || connectionState === 'open') return;
+        qrDataUrl = image;
+        pairingReady = true;
+        console.log('[StickerSom] Novo QR Code de pareamento disponível.');
+      } catch (error) {
+        pairingError = error instanceof Error ? error.message : String(error);
+        console.error('[StickerSom] Falha ao preparar QR Code:', error);
+      }
     }
     if (connection === 'open') {
       pairingReady = false;
@@ -428,6 +461,8 @@ async function connect() {
       connectedPhone = '';
       if (whatsappWasConnected) void notifyTelegramConnection(false);
       whatsappWasConnected = false;
+      socket = undefined;
+      qrDataUrl = '';
       if (resettingSession) return;
       const status = (lastDisconnect?.error as { output?: { statusCode?: number } })?.output?.statusCode;
       if (status === DisconnectReason.loggedOut) {
@@ -435,10 +470,17 @@ async function connect() {
         return;
       }
       clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(() => void connect().catch(console.error), status === DisconnectReason.restartRequired ? 500 : 3000);
+      reconnectTimer = setTimeout(() => {
+        void connect().catch(error => {
+          connectionState = 'close';
+          pairingError = error instanceof Error ? error.message : String(error);
+          console.error('[StickerSom] Falha ao reconectar WhatsApp:', error);
+        });
+      }, status === DisconnectReason.restartRequired ? 500 : 3000);
     }
   });
   current.ev.on('messages.upsert', async ({ messages, type }) => {
+    if (!isCurrent() || socket !== current) return;
     console.log('[StickerSom] Evento messages.upsert:', type, messages.map(m => ({ jid: m.key.remoteJid, alt: m.key.remoteJidAlt, fromMe: m.key.fromMe, text: messageText(m).slice(0, 24) })));
     if (type !== 'notify' && type !== 'append') return;
     for (const msg of messages) {
@@ -727,7 +769,7 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/qr') {
       if (!isAdmin(req)) return json(res,401,{error:'Acesso restrito ao administrador.'});
-      return json(res, 200, { ok: true, qr: qrDataUrl, connected: !!connectedPhone });
+      return json(res, 200, { ok: true, qr: qrDataUrl, connected: !!connectedPhone, error: pairingError });
     }
     if (req.method === 'GET' && url.pathname === '/pair') {
       if (!isAdmin(req)) { res.writeHead(302,{location:'/gallery'}); return res.end(); }
@@ -737,7 +779,7 @@ document.getElementById('request').onclick=async()=>{const phone=document.getEle
 const state=document.getElementById('state');
 const qrImage=document.getElementById('qrImage');
 const qrHint=document.getElementById('qrHint');
-async function refreshQr(){try{const r=await fetch('/api/qr',{cache:'no-store'});const d=await r.json();if(d.qr){qrImage.src=d.qr;qrImage.style.display='inline-block';qrHint.textContent='Leia este código com o WhatsApp.';}else if(!d.connected){qrImage.style.display='none';qrHint.textContent='Aguardando o WhatsApp disponibilizar o QR Code…';}}catch{}setTimeout(refreshQr,2000);}
+async function refreshQr(){try{const r=await fetch('/api/qr',{cache:'no-store'});const d=await r.json();if(d.qr){qrImage.src=d.qr;qrImage.style.display='inline-block';qrHint.textContent='Leia este código com o WhatsApp.';}else if(d.error){qrImage.style.display='none';qrHint.textContent='Falha ao preparar o pareamento: '+d.error;}else if(!d.connected){qrImage.style.display='none';qrHint.textContent='Aguardando o WhatsApp disponibilizar o QR Code…';}}catch{}setTimeout(refreshQr,2000);}
 refreshQr();
 document.getElementById('resetSession').onclick=async()=>{
   if(!confirm('Isso vai desconectar o WhatsApp e apagar a sessão protegida. Depois será necessário conectar novamente pelo QR Code ou código. Continuar?'))return;
@@ -772,37 +814,60 @@ if(!false) waitForConnection();
       if (resetInProgress) return json(res, 409, { error: 'A limpeza da sessão já está em andamento.' });
       resetInProgress = true;
       resettingSession = true;
+      socketGeneration++;
       clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
       connectedPhone = '';
       pairingRegistered = false;
       pairingReady = false;
+      pairingError = '';
       connectionState = 'connecting';
       qrDataUrl = '';
       try {
         const oldSocket = socket;
         socket = undefined;
         if (oldSocket) {
-          try { await oldSocket.logout(); } catch {
-            try { oldSocket.end(new Error('WhatsApp desconectado manualmente pelo painel StickerSom')); } catch {}
+          let finishClose!: () => void;
+          const closed = new Promise<void>(resolve => {
+            let settled = false;
+            const finish = () => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(closeTimeout);
+              finishClose = finish;
+              resolve();
+            };
+            const closeTimeout = setTimeout(finish, 8000);
+            finishClose = finish;
+            oldSocket.ev.on('connection.update', ({ connection }) => {
+              if (connection === 'close') finish();
+            });
+          });
+          try {
+            await Promise.race([
+              oldSocket.logout(),
+              new Promise<void>(resolve => setTimeout(resolve, 5000))
+            ]);
+          } catch (error) {
+            console.warn('[StickerSom] Logout durante reset não concluiu normalmente:', error);
           }
+          try { oldSocket.end(new Error('WhatsApp desconectado manualmente pelo painel StickerSom')); } catch {}
+          await closed;
         }
+        await connectPromise?.catch(() => {});
         await authPersistenceQueue.catch(() => {});
         await deleteRemoteAuthSnapshot();
         await rm(AUTH_DIR, { recursive: true, force: true });
         await mkdir(AUTH_DIR, { recursive: true });
         authInitialized = true;
         console.log('[StickerSom] Sessão WhatsApp apagada manualmente pelo administrador.');
-        setTimeout(() => {
-          resettingSession = false;
-          void connect().catch(error => {
-            connectionState = 'close';
-            console.error('[StickerSom] Falha ao iniciar novo pareamento:', error);
-          });
-        }, 700);
-        return json(res, 200, { ok: true, message: 'Sessão apagada. Conecte novamente pelo QR Code.' });
+        resettingSession = false;
+        await connect();
+        return json(res, 200, { ok: true, message: 'Sessão apagada. Novo pareamento iniciado.' });
       } catch (error) {
         resettingSession = false;
         connectionState = 'close';
+        pairingError = error instanceof Error ? error.message : String(error);
         throw error;
       } finally {
         resetInProgress = false;
@@ -824,12 +889,14 @@ if(!false) waitForConnection();
       while ((!socket || !pairingReady) && Date.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, 250));
       }
-      if (!socket || !pairingReady || pairingRegistered || connectedPhone) {
-        return json(res, 503, { error: 'O novo pareamento ainda está sendo preparado. Aguarde o QR Code aparecer e tente gerar o código novamente.' });
+      const activeSocket = socket;
+      if (!activeSocket || !pairingReady || pairingRegistered || connectedPhone) {
+        const detail = pairingError ? ' Falha ao preparar a conexão: ' + pairingError : '';
+        return json(res, 503, { error: 'O pareamento ainda não está pronto.' + detail + ' Verifique o QR Code e tente novamente.' });
       }
       try {
         lastPairingRequest = Date.now();
-        const code = await socket.requestPairingCode(phone);
+        const code = await activeSocket.requestPairingCode(phone);
         return json(res, 200, { ok: true, code });
       } catch (error) {
         console.error('[StickerSom] Falha ao gerar código de pareamento:', error);
