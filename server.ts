@@ -402,7 +402,15 @@ function connect(): Promise<void> {
   connectionState = 'connecting';
   pairingReady = false;
   pairingError = '';
-  const task = connectInternal(generation).finally(() => {
+  const task = connectInternal(generation).catch(error => {
+    const detail = error instanceof Error ? error.message : String(error);
+    if (generation === socketGeneration && !resettingSession) {
+      pairingError = detail;
+      connectionState = 'close';
+    }
+    console.error('[StickerSom] Falha ao iniciar WhatsApp:', error);
+    throw error;
+  }).finally(() => {
     if (connectPromise === task) connectPromise = undefined;
   });
   connectPromise = task;
@@ -411,11 +419,13 @@ function connect(): Promise<void> {
 
 async function connectInternal(generation: number) {
   const isCurrent = () => generation === socketGeneration && !resettingSession;
+  console.log('[StickerSom] Iniciando preparação da conexão WhatsApp.');
   await mkdir(AUTH_DIR, { recursive: true });
   let restored = false;
   if (!authInitialized) {
     restored = await restoreAuthSnapshot();
     authInitialized = true;
+    console.log('[StickerSom] Verificação da sessão protegida concluída. Sessão recuperada:', restored);
   }
   if (!isCurrent()) return;
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
@@ -424,6 +434,7 @@ async function connectInternal(generation: number) {
   (state.keys as any).set = async (data: any) => queueAuthPersistence(() => originalKeysSet(data));
   if (!restored) await queueAuthPersistence(async () => {});
   if (!isCurrent()) return;
+  console.log('[StickerSom] Estado de autenticação carregado. Abrindo socket do WhatsApp.');
   const current = makeWASocket({ auth: state, logger, printQRInTerminal: false, markOnlineOnConnect: false, syncFullHistory: false });
   socket = current;
   pairingRegistered = !!state.creds.registered;
@@ -433,6 +444,9 @@ async function connectInternal(generation: number) {
   });
   current.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
     if (!isCurrent() || socket !== current) return;
+    const disconnectStatus = (lastDisconnect?.error as { output?: { statusCode?: number } })?.output?.statusCode;
+    const disconnectMessage = lastDisconnect?.error instanceof Error ? lastDisconnect.error.message : '';
+    console.log('[StickerSom] Estado da conexão WhatsApp:', JSON.stringify({ connection: connection || 'connecting', hasQr: !!qr, disconnectStatus: disconnectStatus ?? null, disconnectMessage }));
     if (qr) {
       pairingReady = false;
       pairingError = '';
@@ -947,8 +961,9 @@ if(!false) waitForConnection();
         return json(res, 409, { error: 'Esta tentativa foi cancelada porque a sessão foi reiniciada. Gere um novo código.' });
       }
       const detail = pairingError || lastSocketError;
+      const stateDetail = `Estado: socket=${!!socket}, conexão=${connectionState}, QR pronto=${pairingReady}, sessão registrada=${pairingRegistered}.`;
       return json(res, 503, {
-        error: 'O WhatsApp ainda está preparando a conexão para gerar o código. Aguarde alguns segundos e tente novamente.' + (detail ? ' Detalhe: ' + detail : '')
+        error: 'O WhatsApp ainda está preparando a conexão para gerar o código. Aguarde alguns segundos e tente novamente.' + (detail ? ' Detalhe: ' + detail : ' ' + stateDetail)
       });
     }
     if (req.method === 'POST' && url.pathname === '/api/create') {
