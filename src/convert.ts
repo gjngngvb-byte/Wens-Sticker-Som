@@ -21,7 +21,7 @@ const SILENCE_DB = -50;
  * - `cortar` (padrão): preenche o quadrado inteiro cortando o excesso no centro, sem bordas.
  * - `inteiro`: mostra o quadro todo, com bordas transparentes onde sobrar espaço.
  */
-export type FitMode = 'cortar' | 'inteiro';
+export type FitMode = 'cortar' | 'inteiro' | 'proporcional';
 
 export type StickerOptions = {
   fit?: FitMode;
@@ -123,7 +123,7 @@ async function extractAudio(source: string, seconds: number, output: string, sta
 }
 
 /** Foto → figurinha estática (WebP 512×512, até 100 KB). */
-export async function createStaticSticker(input: Buffer, fit: FitMode = 'cortar', meta?: StickerMetadata): Promise<StickerResult> {
+export async function createStaticSticker(input: Buffer, fit: FitMode = 'proporcional', meta?: StickerMetadata): Promise<StickerResult> {
   checkInput(input);
   return withTempDir(async dir => {
     const source = join(dir, 'entrada'), output = join(dir, 'figurinha.webp');
@@ -133,7 +133,9 @@ export async function createStaticSticker(input: Buffer, fit: FitMode = 'cortar'
     const S = STICKER_SIZE;
     const filter = fit === 'cortar'
       ? `scale=${S}:${S}:force_original_aspect_ratio=increase:flags=lanczos,crop=${S}:${S},setsar=1`
-      : `scale=${S}:${S}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba,pad=${S}:${S}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1`;
+      : fit === 'proporcional'
+        ? `scale=${S}:${S}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1`
+        : `scale=${S}:${S}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba,pad=${S}:${S}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1`;
     for (const quality of [80, 65, 50, 35, 20]) {
       await ffmpeg(['-loglevel', 'error', '-i', source, '-frames:v', '1', '-vf', filter,
         '-c:v', 'libwebp', '-quality', String(quality), '-compression_level', '6', '-f', 'webp', output], 30_000);
@@ -157,7 +159,7 @@ export async function createStaticSticker(input: Buffer, fit: FitMode = 'cortar'
  */
 export async function createAnimatedSticker(input: Buffer, options: StickerOptions = {}): Promise<StickerResult> {
   checkInput(input);
-  const fit = options.fit ?? 'cortar';
+  const fit = options.fit ?? 'proporcional';
   const limit = MAX_ANIMATED_BYTES - METADATA_RESERVE;
   const timed = async <T>(step: string, work: () => Promise<T>): Promise<T> => {
     const t = performance.now();
@@ -229,7 +231,7 @@ export async function createAnimatedSticker(input: Buffer, options: StickerOptio
 
     const webp = inspectWebp(sticker);
     if (!webp.animated || webp.frames < 2) throw new ConversionError('Esse vídeo é curto ou parado demais para virar animação.');
-    if (webp.width !== STICKER_SIZE || webp.height !== STICKER_SIZE) throw new ToolError(`Figurinha saiu com ${webp.width}×${webp.height}.`);
+    if (webp.width < 1 || webp.height < 1 || webp.width > STICKER_SIZE || webp.height > STICKER_SIZE) throw new ToolError(`Figurinha saiu com dimensões inválidas: ${webp.width}×${webp.height}.`);
 
     const audio = await audioTask;
     return {
@@ -277,7 +279,7 @@ export async function createImageSoundSticker(input: Buffer, meta?: StickerMetad
     await writeFile(source,input);
     const info=await probe(source);
     if(!info.hasVideo) throw new ConversionError('Não consegui ler essa imagem.');
-    const filter='fps=10,scale=512:512:force_original_aspect_ratio=increase:flags=lanczos,crop=512:512,setsar=1';
+    const filter='fps=10,scale=512:512:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,setsar=1';
     await ffmpeg(['-loglevel','error','-loop','1','-framerate','10','-t','10','-i',source,'-an','-vf',filter,'-c:v','libwebp_anim','-lossless','0','-quality','65','-compression_level','4','-loop','0','-f','webp',output],60000);
     const sticker=withMetadata(await readFile(output),meta);
     if(sticker.length>MAX_ANIMATED_BYTES) throw new ConversionError('A imagem ficou grande demais. Tente outra imagem.');
