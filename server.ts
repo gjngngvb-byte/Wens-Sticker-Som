@@ -997,11 +997,11 @@ if(!false) waitForConnection();
       if(mode==='image-audio'){
         if(!type.startsWith('image/'))return json(res,415,{error:'Envie uma imagem ou GIF.'});
         visual=type.includes('gif')
-          ? await createAnimatedSticker(input,{fit:'cortar',withAudio:false,durationSec:10,meta:{packName:'StickerSom',publisher:meta.creatorName}})
+          ? await createAnimatedSticker(input,{fit:'proporcional',withAudio:false,durationSec:10,meta:{packName:'StickerSom',publisher:meta.creatorName}})
           : await createImageSoundSticker(input,{packName:'StickerSom',publisher:meta.creatorName});
       }else{
         if(!type.startsWith('video/'))return json(res,415,{error:'Envie um vídeo.'});
-        visual=await createAnimatedSticker(input,{fit:'cortar',withAudio:mode==='video-original',startSec,durationSec:duration,meta:{packName:'StickerSom',publisher:meta.creatorName}});
+        visual=await createAnimatedSticker(input,{fit:'proporcional',withAudio:mode==='video-original',startSec,durationSec:duration,meta:{packName:'StickerSom',publisher:meta.creatorName}});
       }
       if(mode==='video-original'){
         if(!visual.audio||visual.audioSilent)return json(res,422,{error:visual.audioSilent?'O trecho selecionado está sem áudio.':'Esse vídeo não tem áudio. Escolha outro modo ou outro vídeo.'});
@@ -1024,7 +1024,7 @@ if(!false) waitForConnection();
       const finalDuration=Math.min(10,Math.max(item.videoDurationSec,audioDuration));
       let finalSticker=item.sticker;
       if(finalDuration>item.videoDurationSec+0.03){
-        const extended=await createAnimatedSticker(item.source,{fit:'cortar',startSec:item.startSec,durationSec:finalDuration,loopVideo:true,meta:{packName:'StickerSom',publisher:item.meta.creatorName}});
+        const extended=await createAnimatedSticker(item.source,{fit:'proporcional',startSec:item.startSec,durationSec:finalDuration,loopVideo:true,meta:{packName:'StickerSom',publisher:item.meta.creatorName}});
         finalSticker=extended.sticker;
       }
       const sound=await createAudioTrack(audioInput,finalDuration,audioDuration+0.02<finalDuration);
