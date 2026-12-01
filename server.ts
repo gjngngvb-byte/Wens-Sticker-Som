@@ -152,11 +152,11 @@ async function listStickers(category = '') {
 }
 const pending = new Map<string, { sticker: Buffer; audio: Buffer; durationMs: number; expires: number }>();
 // Cache quente de mídias: evita consultar e baixar novamente cada figurinha já conhecida.
-const deliveryCache = new Map<string, { sticker: Buffer; audio: Buffer }>();
-function cacheDelivery(code: string, sticker: Buffer, audio: Buffer) {
+const deliveryCache = new Map<string, { sticker: Buffer; audio: Buffer; category: string }>();
+function cacheDelivery(code: string, sticker: Buffer, audio: Buffer, category = 'outros') {
   if (deliveryCache.has(code)) deliveryCache.delete(code);
   while (deliveryCache.size >= 500) deliveryCache.delete(deliveryCache.keys().next().value!);
-  deliveryCache.set(code, { sticker, audio });
+  deliveryCache.set(code, { sticker, audio, category });
 }
 const prepared = new Map<string, { sticker: Buffer; source: Buffer; startSec: number; durationMs: number; videoDurationSec: number; expires: number; meta: StickerMeta }>();
 let socket: ReturnType<typeof makeWASocket> | undefined;
@@ -298,7 +298,7 @@ async function makePending(sticker: Buffer, audio: Buffer, durationMs: number, m
   const saved = await persistSticker(sticker, audio, meta);
   code = saved.delivery_code;
   pending.set(code, { sticker, audio, durationMs, expires: Date.now() + MAX_AGE });
-  cacheDelivery(code, sticker, audio);
+  cacheDelivery(code, sticker, audio, meta.category);
   console.log('[StickerSom] Figurinha criada e salva na galeria:', code, 'WhatsApp conectado:', !!connectedPhone);
   return { ok: true, code, expiresIn: 900, phone: connectedPhone, whatsappUrl: connectedPhone ? `https://wa.me/${connectedPhone}?text=${encodeURIComponent(code)}` : null };
 }
@@ -331,9 +331,9 @@ async function processDeliveryQueue() {
         let media = deliveryCache.get(job.delivery_code);
         if (!media) {
           const headers = { apikey: SUPABASE_KEY, authorization: 'Bearer ' + SUPABASE_KEY };
-          const result = await fetch(SUPABASE_URL + '/rest/v1/stickers?select=media_path,audio_path&delivery_code=eq.' + encodeURIComponent(job.delivery_code) + '&status=eq.active&limit=2', { headers });
+          const result = await fetch(SUPABASE_URL + '/rest/v1/stickers?select=media_path,audio_path,category&delivery_code=eq.' + encodeURIComponent(job.delivery_code) + '&status=eq.active&limit=2', { headers });
           if (!result.ok) throw new Error('Falha ao consultar figurinha salva (' + result.status + ').');
-          const rows = await result.json() as Array<{media_path:string;audio_path:string|null}>;
+          const rows = await result.json() as Array<{media_path:string;audio_path:string|null;category:string}>;
           if (rows.length !== 1) throw new Error(rows.length ? 'Código duplicado no armazenamento.' : 'Código não encontrado ou figurinha indisponível.');
           if (!rows[0].audio_path) throw new Error('O áudio desta figurinha não está registrado.');
           stage = 'baixar arquivos';
@@ -343,8 +343,8 @@ async function processDeliveryQueue() {
           ]);
           if (!mediaResults[0].ok || !mediaResults[1].ok) throw new Error('Falha ao baixar mídia (figurinha: ' + mediaResults[0].status + ', áudio: ' + mediaResults[1].status + ').');
           const buffers = await Promise.all([mediaResults[0].arrayBuffer(), mediaResults[1].arrayBuffer()]);
-          media = { sticker: Buffer.from(buffers[0]), audio: Buffer.from(buffers[1]) };
-          cacheDelivery(job.delivery_code, media.sticker, media.audio);
+          media = { sticker: Buffer.from(buffers[0]), audio: Buffer.from(buffers[1]), category: rows[0].category || 'outros' };
+          cacheDelivery(job.delivery_code, media.sticker, media.audio, media.category);
         }
         const activeSocket = socket;
         if (!activeSocket || !connectedPhone) throw new Error('WhatsApp desconectado antes do envio.');
@@ -542,9 +542,9 @@ async function connectInternal(generation: number) {
         let media = deliveryCache.get(code);
         if (!media) {
           const headers = { apikey: SUPABASE_KEY, authorization: 'Bearer ' + SUPABASE_KEY };
-          const lookup = await fetch(SUPABASE_URL + '/rest/v1/stickers?select=media_path,audio_path&delivery_code=eq.' + encodeURIComponent(code) + '&status=eq.active&limit=2', { headers });
+          const lookup = await fetch(SUPABASE_URL + '/rest/v1/stickers?select=media_path,audio_path,category&delivery_code=eq.' + encodeURIComponent(code) + '&status=eq.active&limit=2', { headers });
           if (!lookup.ok) throw new Error('Falha ao consultar figurinha salva (' + lookup.status + ').');
-          const rows = await lookup.json() as Array<{media_path:string;audio_path:string|null}>;
+          const rows = await lookup.json() as Array<{media_path:string;audio_path:string|null;category:string}>;
           if (rows.length !== 1) throw new Error(rows.length ? 'Código duplicado no armazenamento.' : 'Código não encontrado ou figurinha indisponível.');
           if (!rows[0].audio_path) throw new Error('O áudio desta figurinha não está registrado.');
           stage = 'baixar arquivos';
@@ -554,11 +554,19 @@ async function connectInternal(generation: number) {
           ]);
           if (!files[0].ok || !files[1].ok) throw new Error('Falha ao baixar mídia (figurinha: ' + files[0].status + ', áudio: ' + files[1].status + ').');
           const buffers = await Promise.all([files[0].arrayBuffer(), files[1].arrayBuffer()]);
-          media = { sticker: Buffer.from(buffers[0]), audio: Buffer.from(buffers[1]) };
-          cacheDelivery(code, media.sticker, media.audio);
+          media = { sticker: Buffer.from(buffers[0]), audio: Buffer.from(buffers[1]), category: rows[0].category || 'outros' };
+          cacheDelivery(code, media.sticker, media.audio, media.category);
         }
 
         if (socket !== current || !connectedPhone) throw new Error('WhatsApp desconectado antes do envio.');
+        stage = 'reagir ao código';
+        const categoryReactions: Record<string, string> = { engracado: '🤣', triste: '😢', amor: '❤️', raiva: '😡', reacoes: '😮', fofo: '🥰', jogos: '🎮', filmes_series: '🎬', musica: '🎵', animais: '🐾', troll: '🤡', adulto: '🔞', outros: '✨' };
+        try {
+          await current.sendMessage(remoteJid, { react: { text: categoryReactions[media.category] || '✨', key: msg.key } });
+          console.log('[StickerSom] Reação de categoria enviada:', media.category, code);
+        } catch (reactionError) {
+          console.warn('[StickerSom] Não consegui reagir ao código; a entrega continuará:', reactionError);
+        }
         stage = 'enviar figurinha';
         await sendSoundSticker(current, remoteJid, { sticker: media.sticker, audio: media.audio, durationMs: 10000 });
         stage = 'enviar confirmação';
@@ -691,9 +699,9 @@ const server = createServer(async (req, res) => {
       let media = deliveryCache.get(code);
       if (!media) {
         const headers={apikey:SUPABASE_KEY,authorization:'Bearer '+SUPABASE_KEY};
-        const lookup=await fetch(SUPABASE_URL+'/rest/v1/stickers?select=media_path,audio_path&delivery_code=eq.'+encodeURIComponent(code)+'&status=eq.active&limit=2',{headers});
+        const lookup=await fetch(SUPABASE_URL+'/rest/v1/stickers?select=media_path,audio_path,category&delivery_code=eq.'+encodeURIComponent(code)+'&status=eq.active&limit=2',{headers});
         if(!lookup.ok) throw new Error('Não consegui consultar a figurinha salva.');
-        const rows=await lookup.json() as Array<{media_path:string;audio_path:string|null}>;
+        const rows=await lookup.json() as Array<{media_path:string;audio_path:string|null;category:string}>;
         if(rows.length!==1) return json(res,404,{error:'Figurinha não encontrada ou indisponível.'});
         if(!rows[0].audio_path) return json(res,404,{error:'O áudio desta figurinha não está disponível.'});
         const [visual,audio]=await Promise.all([
@@ -702,8 +710,8 @@ const server = createServer(async (req, res) => {
         ]);
         if(!visual.ok||!audio.ok) throw new Error('Não consegui carregar a mídia salva.');
         const [stickerBytes,audioBytes]=await Promise.all([visual.arrayBuffer(),audio.arrayBuffer()]);
-        media={sticker:Buffer.from(stickerBytes),audio:Buffer.from(audioBytes)};
-        cacheDelivery(code,media.sticker,media.audio);
+        media={sticker:Buffer.from(stickerBytes),audio:Buffer.from(audioBytes),category:rows[0].category||'outros'};
+        cacheDelivery(code,media.sticker,media.audio,media.category);
       }
       console.log('[StickerSom] Envio direto solicitado pelo site:',code,'para',targetPhone);
       await sendSoundSticker(activeSocket,`${targetPhone}@s.whatsapp.net`,{sticker:media.sticker,audio:media.audio,durationMs:10000});
