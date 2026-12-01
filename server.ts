@@ -775,24 +775,29 @@ const server = createServer(async (req, res) => {
       if (!isAdmin(req)) { res.writeHead(302,{location:'/gallery'}); return res.end(); }
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       return res.end(`<!doctype html><html lang="pt-BR" data-theme="system"><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Conectar WhatsApp | StickerSom</title><link rel="stylesheet" href="/styles.css"></head><body class="pair-page"><header class="top"><div class="top-left"><button class="menu-trigger" id="menuOpen" aria-label="Abrir menu">☰</button><div class="drawer-backdrop" id="drawerBackdrop" hidden></div><aside class="side-drawer" id="sideDrawer" aria-label="Menu principal" aria-hidden="true"><div class="drawer-head"><b>StickerSom</b><a id="drawerFeatured" class="drawer-featured" href="/gallery" aria-label="ADM indica" title="ADM indica">♪</a></div><a href="/gallery">▦ Galeria</a><a href="/">✦ Criar figurinhas</a><a href="/gallery#selected">✓ Selecionados</a><a href="/pair" id="adminConnectLink" hidden>⌁ Conectar WhatsApp</a><details class="drawer-tools"><summary>🧰 Ferramentas</summary><div class="drawer-tool-links"><a href="https://noadsdl.com/" target="_blank" rel="noopener noreferrer">▶ Baixar vídeos do YouTube ↗</a><a href="https://www.myinstants.com/pt/index/br/" target="_blank" rel="noopener noreferrer">♫ Baixar efeitos sonoros ↗</a><a href="https://snapinsta.com.br/" target="_blank" rel="noopener noreferrer">◎ Baixar conteúdo do Instagram ↗</a><a href="https://snaptik.fi/pt" target="_blank" rel="noopener noreferrer">♪ Baixar vídeos do TikTok ↗</a><a href="https://giphy.com/explore/imagens" target="_blank" rel="noopener noreferrer">▧ Baixar GIFs ↗</a></div></details><div class="drawer-admin-area"><button id="adminLogin" class="drawer-admin">♙ Administrador</button><div id="adminLoginPanel" class="admin-login-panel" hidden><label for="adminPassword">Senha do administrador</label><input id="adminPassword" type="password" autocomplete="current-password" placeholder="••••••••" aria-label="Senha do administrador"><button id="adminLoginSubmit" type="button">Entrar</button><p id="adminLoginStatus" role="status"></p></div><a href="/gallery#adminRequests" id="adminRequestsLink" hidden>▤ Solicitações de exclusão</a><button id="adminLogout" class="drawer-admin" hidden>Sair da administração</button></div></aside></div><a class="brand" href="/"><span class="brand-mark">♪</span><span>sticker<strong>som</strong></span></a><button class="theme-toggle" id="themeToggle" type="button" aria-label="Alternar tema" title="Tema: sistema">◐</button><a class="online connect-button" id="connection" href="/pair" hidden>⌁ Conectar WhatsApp</a></header><main class="pair-content"><h2>Conectar WhatsApp StickerSom</h2><p id="state">${connectedPhone ? 'WhatsApp já conectado: +' + connectedPhone : 'Escolha uma forma de conexão'}</p><section class="pair-panel"><h3>Por código</h3><p>Digite o número que será conectado, com código do país. Ex.: 5511999999999</p><input id="phone" inputmode="numeric" autocomplete="tel" placeholder="5511999999999"><button id="request">Gerar código de pareamento</button><h1 id="paircode" style="letter-spacing:5px"></h1><p id="message" aria-live="polite">No WhatsApp: Aparelhos conectados → Conectar aparelho → Conectar com número de telefone</p></section><section class="pair-panel"><h3>Ou use QR Code</h3><img id="qrImage" width="280" style="max-width:100%;display:none" alt="QR Code para conectar WhatsApp"><p id="qrHint">Aguardando QR Code…</p><p>WhatsApp → Aparelhos conectados → Conectar aparelho</p></section><section class="pair-panel"><h3>Problemas de conexão?</h3><p>Desconecte o WhatsApp e apague a sessão salva somente quando quiser fazer um novo pareamento.</p><button id="resetSession" class="danger">Desconectar WhatsApp e apagar sessão</button><p id="resetMessage" aria-live="polite"></p></section><script>document.getElementById('phone').addEventListener('input',e=>{const el=e.target;const digits=el.value.replace(/[^0-9]/g,'');if(el.value!==digits)el.value=digits;});
-document.getElementById('request').onclick=async()=>{const phone=document.getElementById('phone').value.replace(/[^0-9]/g,'');const msg=document.getElementById('message');const btn=document.getElementById('request');document.getElementById('paircode').textContent='';msg.textContent='Solicitando código…';btn.disabled=true;try{const r=await fetch('/api/pairing-code',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({phone})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Não foi possível gerar o código.');document.getElementById('paircode').textContent=d.code;msg.textContent='No celular, abra Aparelhos conectados → Conectar aparelho → Conectar com número de telefone e digite este código.'}catch(e){msg.textContent=e.message}finally{btn.disabled=false}};</script><script>
+document.getElementById('request').onclick=async()=>{const phone=document.getElementById('phone').value.replace(/[^0-9]/g,'');const msg=document.getElementById('message');const btn=document.getElementById('request');const codeEl=document.getElementById('paircode');codeEl.textContent='';msg.textContent='Preparando uma nova tentativa e solicitando código…';btn.disabled=true;try{const r=await fetch('/api/pairing-code',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({phone})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Não foi possível gerar o código.');codeEl.textContent=d.code;msg.textContent='No celular, abra Aparelhos conectados → Conectar aparelho → Conectar com número de telefone e digite este código.'}catch(e){msg.textContent=e.message}finally{btn.disabled=false}};</script><script>
 const state=document.getElementById('state');
 const qrImage=document.getElementById('qrImage');
 const qrHint=document.getElementById('qrHint');
-async function refreshQr(){try{const r=await fetch('/api/qr',{cache:'no-store'});const d=await r.json();if(d.qr){qrImage.src=d.qr;qrImage.style.display='inline-block';qrHint.textContent='Leia este código com o WhatsApp.';}else if(d.error){qrImage.style.display='none';qrHint.textContent='Falha ao preparar o pareamento: '+d.error;}else if(!d.connected){qrImage.style.display='none';qrHint.textContent='Aguardando o WhatsApp disponibilizar o QR Code…';}}catch{}setTimeout(refreshQr,2000);}
+async function refreshQr(){try{const r=await fetch('/api/qr',{cache:'no-store'});const d=await r.json();if(d.qr){qrImage.src=d.qr;qrImage.style.display='inline-block';qrHint.textContent='Leia este código com o WhatsApp.';}else{qrImage.removeAttribute('src');qrImage.style.display='none';if(d.error)qrHint.textContent='Falha ao preparar o pareamento: '+d.error;else if(d.connected)qrHint.textContent='WhatsApp conectado.';else qrHint.textContent='Aguardando o novo código de pareamento…';}}catch{}setTimeout(refreshQr,2000);}
 refreshQr();
 document.getElementById('resetSession').onclick=async()=>{
   if(!confirm('Isso vai desconectar o WhatsApp e apagar a sessão protegida. Depois será necessário conectar novamente pelo QR Code ou código. Continuar?'))return;
   const btn=document.getElementById('resetSession'),msg=document.getElementById('resetMessage');
-  btn.disabled=true;msg.textContent='Desconectando WhatsApp e apagando a sessão protegida…';
+  btn.disabled=true;msg.textContent='Cancelando o QR e qualquer código anterior, desconectando e limpando a sessão…';
+  document.getElementById('paircode').textContent='';
+  document.getElementById('message').textContent='Tentativa anterior cancelada. Aguardando reinício…';
+  qrImage.removeAttribute('src');qrImage.style.display='none';qrHint.textContent='Cancelando QR Code anterior…';
+  document.getElementById('request').disabled=true;
   try{
     const r=await fetch('/api/reset-session',{method:'POST'});
     const d=await r.json();
     if(!r.ok)throw new Error(d.error||'Não foi possível limpar a sessão.');
     document.getElementById('paircode').textContent='';
-    document.getElementById('message').textContent='WhatsApp desconectado. Aguarde o novo QR Code para conectar novamente.';
-    msg.textContent='Sessão protegida apagada. O QR Code será atualizado em instantes.';
-  }catch(e){msg.textContent=e.message;btn.disabled=false;}
+    document.getElementById('message').textContent='Sessão reiniciada. Digite o número e gere um novo código de pareamento.';
+    document.getElementById('request').disabled=false;
+    msg.textContent='Tudo limpo. A conexão foi reiniciada. Agora gere um novo código pelo número.';
+  }catch(e){msg.textContent=e.message;btn.disabled=false;document.getElementById('request').disabled=false;}
 };
 async function waitForConnection(){
   try{
@@ -821,6 +826,7 @@ if(!false) waitForConnection();
       pairingRegistered = false;
       pairingReady = false;
       pairingError = '';
+      lastPairingRequest = 0;
       connectionState = 'connecting';
       qrDataUrl = '';
       try {
@@ -883,20 +889,28 @@ if(!false) waitForConnection();
       if (!/^\d{10,15}$/.test(phone)) return json(res, 400, { error: 'Informe o número com código do país, somente números.' });
       if (Date.now() - lastPairingRequest < 60_000) return json(res, 429, { error: 'Aguarde 1 minuto antes de solicitar outro código.' });
 
-      // Um aparelho ainda não pareado nunca chega ao estado "open".
-      // A prontidão para pareamento é indicada pelo evento QR do Baileys.
-      const deadline = Date.now() + 15000;
+      // Cada pedido pertence à geração atual do socket. Um reset invalida
+      // imediatamente qualquer tentativa que ainda esteja aguardando resposta.
+      const attemptGeneration = socketGeneration;
+      // O Baileys emite o QR quando o socket está pronto para parear.
+      const deadline = Date.now() + 20000;
       while ((!socket || !pairingReady) && Date.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, 250));
       }
+      if (attemptGeneration !== socketGeneration || resettingSession) {
+        return json(res, 409, { error: 'Esta tentativa foi cancelada porque a sessão foi reiniciada. Gere um novo código.' });
+      }
       const activeSocket = socket;
       if (!activeSocket || !pairingReady || pairingRegistered || connectedPhone) {
-        const detail = pairingError ? ' Falha ao preparar a conexão: ' + pairingError : '';
-        return json(res, 503, { error: 'O pareamento ainda não está pronto.' + detail + ' Verifique o QR Code e tente novamente.' });
+        const detail = pairingError ? ' Detalhe: ' + pairingError : '';
+        return json(res, 503, { error: 'O WhatsApp ainda está iniciando uma nova tentativa de pareamento. Aguarde alguns segundos e tente gerar o código novamente.' + detail });
       }
       try {
-        lastPairingRequest = Date.now();
         const code = await activeSocket.requestPairingCode(phone);
+        if (attemptGeneration !== socketGeneration || resettingSession || socket !== activeSocket) {
+          return json(res, 409, { error: 'O código anterior foi cancelado pelo reinício da sessão. Gere um novo código.' });
+        }
+        lastPairingRequest = Date.now();
         return json(res, 200, { ok: true, code });
       } catch (error) {
         console.error('[StickerSom] Falha ao gerar código de pareamento:', error);
