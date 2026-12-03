@@ -174,6 +174,8 @@ let socketGeneration = 0;
 // Incrementado apenas quando o administrador apaga a sessão. Reconexões automáticas não cancelam pedidos de pareamento.
 let sessionResetGeneration = 0;
 let pairingError = '';
+// Última versão que o WhatsApp aceitou nesta instalação; evita voltar ao protocolo antigo quando sw.js falha.
+let lastKnownWaWebVersion: [number, number, number] = [2, 3000, 1057118016];
 let resetInProgress = false;
 const rate = new Map<string, { count: number; reset: number }>();
 
@@ -436,9 +438,14 @@ async function connectInternal(generation: number) {
   if (!isCurrent()) return;
   console.log('[StickerSom] Estado de autenticação carregado. Consultando a versão atual do WhatsApp Web.');
   const waWebVersion = await fetchLatestWaWebVersion();
-  const socketVersion = waWebVersion.isLatest ? waWebVersion.version : undefined;
-  console.log('[StickerSom] Versão do WhatsApp Web selecionada:', socketVersion ? socketVersion.join('.') : 'padrão interno do Baileys', '| consulta atualizada:', waWebVersion.isLatest);
-  const current = makeWASocket({ ...(socketVersion ? { version: socketVersion } : {}), auth: state, logger, printQRInTerminal: false, markOnlineOnConnect: false, syncFullHistory: false });
+  let versionSource = 'última versão válida conhecida';
+  if (waWebVersion.isLatest) {
+    lastKnownWaWebVersion = [...waWebVersion.version] as [number, number, number];
+    versionSource = 'consulta ao WhatsApp Web';
+  }
+  const socketVersion = lastKnownWaWebVersion;
+  console.log('[StickerSom] Versão do WhatsApp Web selecionada:', socketVersion.join('.'), '| origem:', versionSource, '| consulta atualizada:', waWebVersion.isLatest, '| erro da consulta:', waWebVersion.error ? String((waWebVersion.error as any).message || waWebVersion.error).slice(0, 300) : 'nenhum');
+  const current = makeWASocket({ version: socketVersion, auth: state, logger, printQRInTerminal: false, markOnlineOnConnect: false, syncFullHistory: false });
   socket = current;
   pairingRegistered = !!state.creds.registered;
   current.ev.on('creds.update', () => {
